@@ -1,17 +1,23 @@
 # VImenu
 
-An offline, single-player DirectX 12 sandbox and debug overlay, loaded as an `.asi` (or injected with the bundled launcher). It is a retro-synthwave vertical trainer menu: six categories you drill into, with quick God Mode / Never Wanted / Super Jump toggles on the main page. Mouse, keyboard and XInput controllers all work.
+**VImenu** is a lightweight, standalone retro-synthwave DirectX 12 sandbox and debug overlay (`VImenu.asi`) paired with a standalone process injector and config manager (`VImenuLauncher.exe`), featuring real-time player, vehicle, weapon, world, teleport, and live hotkey/theme customization tools. Designed strictly for offline, single-player use, it works seamlessly with mouse, keyboard, and XInput controllers.
+
+### In-Game Overlay (`VImenu.asi`)
+![VImenu In-Game Overlay](docs/images/overlay.png)
+
+### Launcher & Injector (`VImenuLauncher.exe`)
+![VImenu Launcher & Injector](docs/images/launcher.png)
 
 ## Features
 
 | Category | What it does |
 |---|---|
-| **Player** | God mode, clear / lock wanted level, super jump, sprint speed (1×–4×), no ragdoll / seatbelt, noclip / free-fly (`F6` by default with the menu closed: WASD or left stick, `Space` / `RT` up, `Shift` / `LT` down, `Ctrl` / `L3` boost), clean player (blood and wetness), heal + refill armour |
-| **Vehicle** | Spawn by model name or from a curated browser (Super, Sports, Muscle, Bikes, Helicopters, Boats), spawn-inside (retries until you are seated) and despawn-previous toggles, repair, wash, flip upright, instant brake (a toggle that holds the vehicle at a standstill while you drive), vehicle god mode, engine power (1×–10×), eight colour presets |
-| **Weapon** | Remove all weapons (and switch to unarmed), give a single weapon from the 88-weapon list, targeting mode (Assisted Full / Partial, Free Aim Assisted, Free Aim), infinite ammo, no reload, explosive ammo |
-| **World** | Weather, time of day, freeze clock, time scale / slow motion (0.1×–1.0×), traffic and pedestrian density (0×–2×), clear area (100 m) |
+| **Player Options** | God mode, clear / lock wanted level, anti-gravity, super jump, sprint speed (1×–4×), no ragdoll / seatbelt, noclip / free-fly (`F6` by default with the menu closed: WASD or left stick, `Space` / `RT` up, `Shift` / `LT` down, `Ctrl` / `L3` boost), clean player (blood and wetness), heal + refill armour |
+| **Vehicle Spawner** | Spawn by model name or from a curated browser (Super, Sports, Muscle, Bikes, Helicopters, Boats), spawn-inside (retries until you are seated) and despawn-previous toggles, repair, wash, flip upright, instant brake (a toggle that holds the vehicle at a standstill while you drive), vehicle god mode, engine power (1×–10×), eight colour presets |
+| **Weapon Loadout** | Remove all weapons (and switch to unarmed), give a single weapon from the 88-weapon list, targeting mode (Assisted Full / Partial, Free Aim Assisted, Free Aim), infinite ammo, no reload, explosive ammo |
+| **World & Time** | Weather, time of day, freeze clock, time scale / slow motion (0.1×–1.0×), traffic and pedestrian density (0×–2×), clear area (100 m) |
 | **Teleport Manager** | Teleport to the map waypoint or one of 13 built-in landmarks (ground-snapped), nudge forward / up 5 m, save, name, delete and teleport to locations stored in `VImenuWaypoints.ini` |
-| **Settings** | Live "Press a key..." rebinding for the menu and noclip keys, controller combo (`RB + X`, `LB + DPAD DOWN`, `RB + DPAD RIGHT`, disabled), theme presets and RGB accent colours, overlay scale / opacity / rows / position / offsets, banner and footer toggles, startup defaults (open on inject, God Mode, spawn inside, despawn previous), noclip speed and sprint cap. Save, reload and reset to defaults, all stored in `VImenu.ini` |
+| **Settings & Bindings** | Live "Press a key..." rebinding for the menu and noclip keys, controller combo (`RB + X`, `LB + DPAD DOWN`, `RB + DPAD RIGHT`, disabled), theme presets and RGB accent colours, overlay scale / opacity / rows / position / offsets, banner and footer toggles, startup defaults (open on inject, God Mode, spawn inside, despawn previous), noclip speed and sprint cap. Save, reload and reset to defaults, all stored in `VImenu.ini` |
 
 Long pages scroll with the selection. The menu is mouse, keyboard and controller driven.
 

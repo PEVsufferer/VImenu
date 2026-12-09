@@ -19,7 +19,7 @@ constexpr char kDefaultIni[] =
     "[hud]\n"
     "menu_scale=1.20     ; 0.80 - 1.50\n"
     "opacity=94          ; background opacity %, 40 - 100\n"
-    "visible_rows=9      ; 7 - 15\n"
+    "visible_rows=11     ; 7 - 15\n"
     "position=0          ; 0 top-left, 1 top-right, 2 centre-left, 3 centre-right\n"
     "offset_x=0\n"
     "offset_y=0\n"

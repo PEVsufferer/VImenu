@@ -60,7 +60,7 @@ void ApplyThemePreset(ThemeConfig& t, int preset);
 struct Config {
     float menuScale = 1.20f;  // overlay scale
     int opacityPct = 94;      // background opacity, 40 - 100
-    int visibleRows = 9;      // rows per page, 7 - 15
+    int visibleRows = 11;     // rows per page, 7 - 15
     int position = 0;         // 0 top-left, 1 top-right, 2 centre-left, 3 centre-right
     int offsetX = 0;          // fine-tune, pixels at 1080p
     int offsetY = 0;

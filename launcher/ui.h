@@ -16,25 +16,28 @@ constexpr D2D1_COLOR_F Hex(uint32_t rgb, float a = 1.0f) {
                          static_cast<float>(rgb & 0xFF) / 255.0f, a };
 }
 
-// Palette: retro-synthwave, shared with the in-game menu.
+// Palette: dark navy/charcoal with cyan-to-magenta neon synthwave accents.
 namespace col {
-constexpr D2D1_COLOR_F Bg = Hex(0x120B1E);           // midnight plum
-constexpr D2D1_COLOR_F Header = Hex(0x1B1030);
-constexpr D2D1_COLOR_F Card = Hex(0x181028);
-constexpr D2D1_COLOR_F Hover = Hex(0x2A1C46);
-constexpr D2D1_COLOR_F Border = Hex(0x3D2C63);
-constexpr D2D1_COLOR_F Input = Hex(0x0E0818);
+constexpr D2D1_COLOR_F Bg = Hex(0x12131E);           // dark navy/charcoal
+constexpr D2D1_COLOR_F Header = Hex(0x161826);
+constexpr D2D1_COLOR_F Card = Hex(0x181A28);
+constexpr D2D1_COLOR_F TableHdr = Hex(0x222536);
+constexpr D2D1_COLOR_F Hover = Hex(0x262A3E);
+constexpr D2D1_COLOR_F Border = Hex(0x353952);
+constexpr D2D1_COLOR_F Input = Hex(0x121420);
 constexpr D2D1_COLOR_F Text = Hex(0xFFFFFF);
-constexpr D2D1_COLOR_F Muted = Hex(0xBEACE0);        // lavender
-constexpr D2D1_COLOR_F Faint = Hex(0x7C7296);        // slate
+constexpr D2D1_COLOR_F Muted = Hex(0xB8BED4);
+constexpr D2D1_COLOR_F Faint = Hex(0x8289A4);
 constexpr D2D1_COLOR_F Violet = Hex(0xB98CFF);
-constexpr D2D1_COLOR_F Accent = Hex(0xFF2A85);       // neon magenta
-constexpr D2D1_COLOR_F AccentHover = Hex(0xFF5CA3);
-constexpr D2D1_COLOR_F Cyan = Hex(0x00E5FF);         // neon cyan
-constexpr D2D1_COLOR_F CyanHover = Hex(0x5CF0FF);
-constexpr D2D1_COLOR_F Green = Hex(0x00E676);        // emerald
+constexpr D2D1_COLOR_F Accent = Hex(0xE422A0);       // bright neon magenta
+constexpr D2D1_COLOR_F AccentHover = Hex(0xF548B8);
+constexpr D2D1_COLOR_F Cyan = Hex(0x14D8EC);         // bright neon cyan
+constexpr D2D1_COLOR_F CyanHover = Hex(0x4EEBFF);
+constexpr D2D1_COLOR_F Green = Hex(0x2CE874);        // vibrant emerald
+constexpr D2D1_COLOR_F Hook = Hex(0x2AD89C);         // teal-green [HOOK]
 constexpr D2D1_COLOR_F Amber = Hex(0xFFB020);
 constexpr D2D1_COLOR_F Red = Hex(0xFF4D6D);
+constexpr D2D1_COLOR_F DarkText = Hex(0x0B121C);     // high-contrast text on cyan button
 } // namespace col
 
 enum class Font { Title, Heading, Body, BodySemi, Small, Badge, Label, Value, Button, Script, Mono, Count };
@@ -67,7 +70,12 @@ public:
     void TextGradientH(const std::wstring& s, const D2D1_RECT_F& r, Font f, const D2D1_COLOR_F& left,
         const D2D1_COLOR_F& right, DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING);
     void Stroke(const D2D1_RECT_F& r, const D2D1_COLOR_F& c, float radius = 0.0f, float width = 1.0f);
+    void StrokeGradientH(const D2D1_RECT_F& r, const D2D1_COLOR_F& left, const D2D1_COLOR_F& right,
+        float radius = 0.0f, float width = 1.5f);
+    void Circle(float cx, float cy, float radius, const D2D1_COLOR_F& top, const D2D1_COLOR_F& bottom);
     void Line(float x0, float y0, float x1, float y1, const D2D1_COLOR_F& c, float width = 1.0f);
+    void LineGradientH(float x0, float y0, float x1, float y1, const D2D1_COLOR_F& left, const D2D1_COLOR_F& right,
+        float width = 1.0f);
     void Triangle(float x, float y, float w, float h, const D2D1_COLOR_F& c);  // pointing down
     void Text(const std::wstring& s, const D2D1_RECT_F& r, Font f, const D2D1_COLOR_F& c,
         DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING);

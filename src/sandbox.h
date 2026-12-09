@@ -19,6 +19,7 @@ namespace vc {
 struct SandboxToggles {
     bool invincible = false;
     bool lockWanted = false;
+    bool antiGravity = false;
     bool superJump = false;
     float sprintMult = 1.0f;    // 1 - 4 (the engine caps the scaled speed at 4x)
     bool vehInvincible = false;
@@ -215,6 +216,8 @@ private:
     vise::NativeHandle shieldedVehicle_{};
     vise::NativeHandle godPed_{};      // ped currently holding God Mode's infinite-stamina flag
     vise::NativeHandle ragdollPed_{};  // ped currently holding no-ragdoll / seatbelt
+    vise::NativeHandle antiGravPed_{};
+    vise::NativeHandle antiGravVeh_{};
     NoclipInput noclipIn_{};
     vise::NativeHandle noclipTarget_{};
     vise::NativeHandle lastSpawned_{};

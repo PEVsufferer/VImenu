@@ -51,17 +51,17 @@ bool Canvas::Init(HWND hwnd) {
     constexpr auto kSemi = DWRITE_FONT_STRETCH_SEMI_CONDENSED;
     const std::wstring mono = L"Consolas";
     const Spec specs[] = {
-        { &display, 20.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, kSemi },               // Title
-        { &display, 16.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, kSemi },               // Heading
+        { &display, 18.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, kSemi },               // Title
+        { &display, 15.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, kSemi },               // Heading
         { &ui, 13.5f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL },   // Body
         { &ui, 13.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STRETCH_NORMAL },// BodySemi
-        { &ui, 12.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL },   // Small
+        { &ui, 12.5f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL },   // Small
         { &display, 12.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, kSemi },               // Badge
         { &display, 13.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, kSemi },               // Label
-        { &display, 17.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, kSemi },               // Value
-        { &display, 20.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, kSemi },               // Button
-        { &script, 34.0f, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STRETCH_NORMAL }, // Script
-        { &mono, 12.5f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL }, // Mono
+        { &display, 15.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, kSemi },               // Value
+        { &display, 17.5f, DWRITE_FONT_WEIGHT_BOLD, kSemi },                    // Button
+        { &script, 30.0f, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STRETCH_NORMAL }, // Script
+        { &mono, 12.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL }, // Mono
     };
     static_assert(std::size(specs) == static_cast<size_t>(Font::Count));
     DWRITE_TRIMMING trim{ DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0 };
@@ -214,9 +214,39 @@ void Canvas::Stroke(const D2D1_RECT_F& r, const D2D1_COLOR_F& c, float radius, f
     target_->DrawRoundedRectangle(D2D1::RoundedRect(in, radius, radius), brush_.Get(), width);
 }
 
+void Canvas::StrokeGradientH(const D2D1_RECT_F& r, const D2D1_COLOR_F& left, const D2D1_COLOR_F& right,
+    float radius, float width) {
+    const float h = width * 0.5f;
+    const D2D1_RECT_F in{ r.left + h, r.top + h, r.right - h, r.bottom - h };
+    if (const auto grad = Gradient(D2D1::Point2F(r.left, r.top), D2D1::Point2F(r.right, r.bottom), left, right)) {
+        target_->DrawRoundedRectangle(D2D1::RoundedRect(in, radius, radius), grad.Get(), width);
+    } else {
+        Stroke(r, left, radius, width);
+    }
+}
+
+void Canvas::Circle(float cx, float cy, float radius, const D2D1_COLOR_F& top, const D2D1_COLOR_F& bottom) {
+    const D2D1_ELLIPSE e = D2D1::Ellipse(D2D1::Point2F(cx, cy), radius, radius);
+    if (const auto grad = Gradient(D2D1::Point2F(cx, cy - radius), D2D1::Point2F(cx, cy + radius), top, bottom)) {
+        target_->FillEllipse(e, grad.Get());
+    } else {
+        brush_->SetColor(top);
+        target_->FillEllipse(e, brush_.Get());
+    }
+}
+
 void Canvas::Line(float x0, float y0, float x1, float y1, const D2D1_COLOR_F& c, float width) {
     brush_->SetColor(c);
     target_->DrawLine(D2D1::Point2F(x0, y0), D2D1::Point2F(x1, y1), brush_.Get(), width);
+}
+
+void Canvas::LineGradientH(float x0, float y0, float x1, float y1, const D2D1_COLOR_F& left,
+    const D2D1_COLOR_F& right, float width) {
+    if (const auto grad = Gradient(D2D1::Point2F(x0, y0), D2D1::Point2F(x1, y1), left, right)) {
+        target_->DrawLine(D2D1::Point2F(x0, y0), D2D1::Point2F(x1, y1), grad.Get(), width);
+    } else {
+        Line(x0, y0, x1, y1, left, width);
+    }
 }
 
 void Canvas::Triangle(float x, float y, float w, float h, const D2D1_COLOR_F& c) {

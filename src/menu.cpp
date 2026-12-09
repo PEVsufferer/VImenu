@@ -25,7 +25,7 @@ namespace {
 // Main menu, then one drill-down page per category.
 enum Page : int { kMain = -1, kPlayer = 0, kVehicle, kWeapons, kWorld, kTeleport, kSettings, kPageCount };
 constexpr const char* kPageNames[kPageCount] = { "PLAYER OPTIONS", "VEHICLE SPAWNER", "WEAPON LOADOUT", "WORLD & TIME",
-                                                 "TELEPORT MANAGER", "SETTINGS" };
+                                                 "TELEPORT MANAGER", "SETTINGS & BINDINGS" };
 
 enum class Badge { None, On, Off, Chevron, Action };
 
@@ -49,21 +49,21 @@ struct RowDef {
 };
 
 // Retro-synthwave palette.
-ImU32 kColPanel = IM_COL32(18, 11, 30, 240);                // #120B1E, alpha follows Background Opacity
-constexpr ImU32 kColRow = IM_COL32(24, 16, 40, 240);         // #181028
-ImU32 kColIndexBar = IM_COL32(6, 3, 12, 248);
-ImU32 kColFooter = IM_COL32(14, 9, 24, 240);
-ImU32 kColMagenta = IM_COL32(255, 42, 133, 255);            // primary accent (theme)
+ImU32 kColPanel = IM_COL32(14, 12, 22, 232);                // dark translucent charcoal-plum, alpha follows Background Opacity
+constexpr ImU32 kColRow = IM_COL32(20, 17, 30, 232);
+ImU32 kColIndexBar = IM_COL32(5, 4, 10, 245);
+ImU32 kColFooter = IM_COL32(10, 10, 16, 228);
+ImU32 kColMagenta = IM_COL32(200, 32, 154, 255);            // #C8209A primary accent (theme)
 ImU32 kColCyan = IM_COL32(0, 229, 255, 255);                // secondary accent (theme)
-constexpr ImU32 kColGreen = IM_COL32(0, 230, 118, 255);      // #00E676
-constexpr ImU32 kColGreenText = IM_COL32(4, 46, 24, 255);
+constexpr ImU32 kColGreen = IM_COL32(52, 232, 112, 255);    // vibrant green pill
+constexpr ImU32 kColGreenText = IM_COL32(6, 36, 16, 255);
 constexpr ImU32 kColWhite = IM_COL32(255, 255, 255, 255);
-constexpr ImU32 kColLavender = IM_COL32(190, 172, 224, 255);
-constexpr ImU32 kColSlate = IM_COL32(124, 114, 150, 255);
-ImU32 kColSelectL = IM_COL32(255, 42, 133, 235);
-ImU32 kColSelectR = IM_COL32(168, 48, 196, 235);
-constexpr ImU32 kColInk = IM_COL32(34, 10, 54, 255);         // silhouettes and text outlines
-constexpr ImU32 kColDash = IM_COL32(124, 114, 150, 150);
+constexpr ImU32 kColLavender = IM_COL32(215, 212, 228, 255);
+constexpr ImU32 kColSlate = IM_COL32(158, 158, 172, 255);
+ImU32 kColSelectL = IM_COL32(200, 32, 154, 245);            // #C8209A
+ImU32 kColSelectR = IM_COL32(186, 26, 144, 245);
+constexpr ImU32 kColInk = IM_COL32(24, 8, 42, 255);         // silhouettes and text outlines
+constexpr ImU32 kColDash = IM_COL32(150, 146, 168, 130);
 constexpr float kFontSize = 18.0f;
 
 ImFont* g_body = nullptr;
@@ -102,13 +102,20 @@ void ApplyTheme(const Config& cfg) {
     const auto& p = cfg.theme.primary;
     const auto& q = cfg.theme.secondary;
     const int a = std::clamp(cfg.opacityPct, kOpacityMin, kOpacityMax) * 255 / 100;
-    kColMagenta = IM_COL32(p[0], p[1], p[2], 255);
+    const bool isDefaultSynth = (cfg.theme.preset == 0 && p[0] == 255 && p[1] == 42 && p[2] == 133);
+    if (isDefaultSynth) {
+        kColMagenta = IM_COL32(200, 32, 154, 255);          // #C8209A
+        kColSelectL = IM_COL32(200, 32, 154, 245);
+        kColSelectR = IM_COL32(184, 26, 142, 245);
+    } else {
+        kColMagenta = IM_COL32(p[0], p[1], p[2], 255);
+        kColSelectL = IM_COL32(p[0], p[1], p[2], 240);
+        kColSelectR = IM_COL32((p[0] + 81) / 2, (p[1] + 54) / 2, std::min(255, (p[2] + 259) / 2), 240);
+    }
     kColCyan = IM_COL32(q[0], q[1], q[2], 255);
-    kColSelectL = IM_COL32(p[0], p[1], p[2], 235);
-    kColSelectR = IM_COL32((p[0] + 81) / 2, (p[1] + 54) / 2, std::min(255, (p[2] + 259) / 2), 235);
-    kColPanel = IM_COL32(18, 11, 30, a);
-    kColIndexBar = IM_COL32(6, 3, 12, std::min(255, a + 8));
-    kColFooter = IM_COL32(14, 9, 24, a);
+    kColPanel = IM_COL32(14, 12, 22, std::min(240, a));
+    kColIndexBar = IM_COL32(5, 4, 10, std::min(255, a + 10));
+    kColFooter = IM_COL32(10, 10, 16, std::min(238, a));
 }
 
 void ApplyConfigEffects(const Config& cfg) {
@@ -426,12 +433,15 @@ std::vector<RowDef> BuildRows(SandboxToggles& t, const SandboxSnapshot& snap) {
             rows.push_back(Toggle("God Mode", t.invincible, "The player takes no damage."));
             rows.back().dashedBefore = true;
             rows.push_back(Toggle("Never Wanted", t.lockWanted, "Keeps the wanted level at zero."));
+            rows.push_back(Toggle("Anti-Gravity", t.antiGravity, "Disables gravity on the player and current vehicle."));
+            rows.push_back(Toggle("Instant Brake", t.instantBrake, "Holds the driven vehicle at a standstill while enabled."));
             rows.push_back(Toggle("Super Jump", t.superJump, "Jumping on foot launches the player high into the air."));
             break;
         case kPlayer:
             rows.push_back(Toggle("God Mode", t.invincible, "The player takes no damage."));
             rows.push_back(Toggle("Never Wanted", t.lockWanted,
                                   "Keeps the wanted level at zero: it is cleared and capped every tick."));
+            rows.push_back(Toggle("Anti-Gravity", t.antiGravity, "Disables gravity on the player and current vehicle."));
             rows.push_back(Action("Clear Wanted Level", "RUN", "Clears the current wanted level once.",
                                   [] { Send(SandboxCmd::ClearWanted); }));
             rows.push_back(Toggle("Super Jump", t.superJump, "Jumping on foot launches the player high into the air."));
@@ -637,19 +647,32 @@ void Chevron(ImDrawList* dl, float rightX, float midY, float size, ImU32 col, fl
 
 // Draws a right-aligned pill ending at rightX; returns its width.
 float Pill(ImDrawList* dl, float rightX, float midY, float fontSize, const char* text, ImU32 fill, ImU32 border,
-           ImU32 textCol, float s) {
-    const float padX = 14.0f * s;
-    const float h = fontSize + 10.0f * s;
-    const float w = TextW(g_body, fontSize, text) + padX * 2.0f;
+           ImU32 textCol, float s, ImU32 glowCol = 0, float minW = 0.0f) {
+    const float padX = 12.0f * s;
+    const float h = fontSize + 9.0f * s;
+    const float textW = TextW(g_body, fontSize, text);
+    const float w = std::max(minW, textW + padX * 2.0f);
     const ImVec2 a(rightX - w, midY - h * 0.5f);
     const ImVec2 b(rightX, midY + h * 0.5f);
+    if (glowCol != 0) {
+        for (int i = 2; i >= 1; --i) {
+            const float g = static_cast<float>(i) * 1.8f * s;
+            const ImU32 gc = (glowCol & 0x00FFFFFFu) | (static_cast<ImU32>(36 * (3 - i)) << IM_COL32_A_SHIFT);
+            dl->AddRect(ImVec2(a.x - g, a.y - g), ImVec2(b.x + g, b.y + g), gc, h * 0.5f + g, 0, 2.0f * s);
+        }
+    }
     if (fill != 0) {
         dl->AddRectFilled(a, b, fill, h * 0.5f);
     }
     if (border != 0) {
-        dl->AddRect(a, b, border, h * 0.5f, 0, std::max(1.2f, 2.0f * s));
+        dl->AddRect(a, b, border, h * 0.5f, 0, std::max(1.0f, 1.5f * s));
     }
-    BoldText(dl, g_body, fontSize, ImVec2(a.x + padX, midY - fontSize * 0.5f), textCol, text);
+    const float tx = a.x + (w - textW) * 0.5f;
+    if (fill != 0 && border == 0) {
+        BoldText(dl, g_body, fontSize, ImVec2(tx, midY - fontSize * 0.5f), textCol, text);
+    } else {
+        dl->AddText(g_body, fontSize, ImVec2(tx, midY - fontSize * 0.5f), textCol, text);
+    }
     return w;
 }
 
@@ -669,92 +692,108 @@ void Palm(ImDrawList* dl, ImVec2 base, float h, float lean, float s) {
     }
 }
 
-void Banner(ImDrawList* dl, ImVec2 a, ImVec2 b, float s) {
+void Banner(ImDrawList* dl, ImVec2 a, ImVec2 b, float s, float roundTop) {
     const float w = b.x - a.x;
     const float h = b.y - a.y;
     dl->PushClipRect(a, b, true);
 
-    // Teal sky into a magenta horizon.
-    const float horizon = a.y + h * 0.58f;
-    dl->AddRectFilledMultiColor(a, ImVec2(b.x, horizon), IM_COL32(24, 150, 186, 255), IM_COL32(60, 120, 200, 255),
-                                IM_COL32(236, 64, 150, 255), IM_COL32(236, 72, 140, 255));
-    dl->AddRectFilledMultiColor(ImVec2(a.x, horizon), b, IM_COL32(236, 72, 140, 255), IM_COL32(236, 64, 150, 255),
-                                IM_COL32(96, 26, 120, 255), IM_COL32(96, 26, 120, 255));
+    // Teal-cyan sky transitioning into warm pink-magenta sunset horizon and deep plum base,
+    // with true alpha-transparent rounded top corners.
+    const float horizon = a.y + h * 0.62f;
+    {
+        const int v0 = dl->VtxBuffer.Size;
+        dl->AddRectFilled(a, ImVec2(b.x, horizon), kColWhite, roundTop, ImDrawFlags_RoundCornersTop);
+        ImGui::ShadeVertsLinearColorGradientKeepAlpha(dl, v0, dl->VtxBuffer.Size, a, ImVec2(a.x, horizon),
+                                                      IM_COL32(22, 166, 192, 255), IM_COL32(240, 104, 170, 255));
+    }
+    dl->AddRectFilledMultiColor(ImVec2(a.x, horizon), b, IM_COL32(240, 104, 170, 255), IM_COL32(240, 100, 172, 255),
+                                IM_COL32(72, 20, 96, 255), IM_COL32(72, 20, 96, 255));
 
-    // Striped retro sun.
-    const ImVec2 sun(a.x + w * 0.52f, a.y + h * 0.5f);
-    const float r = h * 0.38f;
-    dl->AddCircleFilled(sun, r, IM_COL32(255, 160, 72, 255), 64);
-    dl->PushClipRect(a, ImVec2(b.x, sun.y - r * 0.15f), true);
-    dl->AddCircleFilled(sun, r, IM_COL32(255, 214, 96, 255), 64);
+    // Retro golden-yellow to warm-orange sun centered behind the logo.
+    const ImVec2 sun(a.x + w * 0.50f, a.y + h * 0.45f);
+    const float r = h * 0.35f;
+    dl->AddCircleFilled(sun, r * 1.12f, IM_COL32(255, 224, 128, 48), 64);
+    dl->AddCircleFilled(sun, r, IM_COL32(255, 162, 74, 255), 64);
+    dl->PushClipRect(a, ImVec2(b.x, sun.y + r * 0.05f), true);
+    dl->AddCircleFilled(sun, r, IM_COL32(255, 240, 120, 255), 64);
     dl->PopClipRect();
-    for (int i = 0; i < 5; ++i) {
-        const float y = sun.y + r * (0.12f + 0.17f * static_cast<float>(i));
-        dl->AddRectFilled(ImVec2(sun.x - r, y), ImVec2(sun.x + r, y + (1.5f + 1.3f * static_cast<float>(i)) * s),
-                          IM_COL32(222, 66, 146, 255));
+    for (int i = 0; i < 4; ++i) {
+        const float y = sun.y + r * (0.22f + 0.18f * static_cast<float>(i));
+        dl->AddRectFilled(ImVec2(sun.x - r, y), ImVec2(sun.x + r, y + (1.2f + 1.0f * static_cast<float>(i)) * s),
+                          IM_COL32(232, 92, 164, 190));
     }
 
-    // Skyline: two fixed layers of towers.
+    // Distant & foreground city skyline with subtle glowing window dots.
     struct Tower {
         float x, w, h;
     };
-    constexpr Tower kBack[] = { { 0.20f, 0.035f, 0.42f }, { 0.24f, 0.03f, 0.55f }, { 0.28f, 0.04f, 0.36f },
-                                { 0.70f, 0.035f, 0.5f },  { 0.74f, 0.04f, 0.62f }, { 0.79f, 0.03f, 0.44f } };
-    constexpr Tower kFront[] = { { 0.13f, 0.05f, 0.26f }, { 0.31f, 0.06f, 0.22f }, { 0.62f, 0.05f, 0.3f },
-                                 { 0.67f, 0.035f, 0.4f }, { 0.83f, 0.06f, 0.24f } };
+    constexpr Tower kBack[] = { { 0.17f, 0.035f, 0.44f }, { 0.21f, 0.042f, 0.54f }, { 0.26f, 0.032f, 0.38f },
+                                { 0.32f, 0.036f, 0.34f }, { 0.65f, 0.036f, 0.42f }, { 0.70f, 0.045f, 0.58f },
+                                { 0.76f, 0.038f, 0.48f }, { 0.81f, 0.045f, 0.52f } };
+    constexpr Tower kFront[] = { { 0.12f, 0.055f, 0.28f }, { 0.29f, 0.065f, 0.24f }, { 0.58f, 0.055f, 0.30f },
+                                 { 0.66f, 0.045f, 0.42f }, { 0.80f, 0.055f, 0.32f }, { 0.86f, 0.05f, 0.24f } };
     for (const Tower& t : kBack) {
         dl->AddRectFilled(ImVec2(a.x + w * t.x, b.y - h * t.h), ImVec2(a.x + w * (t.x + t.w), b.y),
-                          IM_COL32(70, 26, 104, 255));
+                          IM_COL32(62, 24, 98, 235));
     }
     for (const Tower& t : kFront) {
-        dl->AddRectFilled(ImVec2(a.x + w * t.x, b.y - h * t.h), ImVec2(a.x + w * (t.x + t.w), b.y), kColInk);
+        const float tx0 = a.x + w * t.x;
+        const float tx1 = a.x + w * (t.x + t.w);
+        const float ty0 = b.y - h * t.h;
+        dl->AddRectFilled(ImVec2(tx0, ty0), ImVec2(tx1, b.y), IM_COL32(30, 12, 56, 255));
+        // Subtle tiny lit windows
+        for (float wy = ty0 + 5.0f * s; wy < b.y - 6.0f * s; wy += 6.0f * s) {
+            for (float wx = tx0 + 3.0f * s; wx < tx1 - 4.0f * s; wx += 5.0f * s) {
+                const int hash = static_cast<int>(wx * 13.0f + wy * 7.0f);
+                if ((hash % 3) == 0) {
+                    const ImU32 wc = (hash & 1) ? IM_COL32(140, 235, 255, 160) : IM_COL32(255, 160, 220, 150);
+                    dl->AddRectFilled(ImVec2(wx, wy), ImVec2(wx + 2.0f * s, wy + 2.5f * s), wc);
+                }
+            }
+        }
     }
 
-    Palm(dl, ImVec2(a.x + w * 0.07f, b.y + 4.0f * s), h * 0.98f, -0.12f, s);
-    Palm(dl, ImVec2(a.x + w * 0.16f, b.y + 4.0f * s), h * 0.72f, 0.1f, s);
-    Palm(dl, ImVec2(a.x + w * 0.9f, b.y + 4.0f * s), h * 0.95f, 0.14f, s);
-    Palm(dl, ImVec2(a.x + w * 0.97f, b.y + 4.0f * s), h * 0.66f, -0.08f, s);
+    // Lush palm tree silhouettes framing both edges.
+    Palm(dl, ImVec2(a.x + w * 0.05f, b.y + 4.0f * s), h * 0.94f, 0.06f, s);
+    Palm(dl, ImVec2(a.x + w * 0.14f, b.y + 4.0f * s), h * 0.66f, 0.12f, s);
+    Palm(dl, ImVec2(a.x + w * 0.95f, b.y + 4.0f * s), h * 0.92f, -0.06f, s);
+    Palm(dl, ImVec2(a.x + w * 0.87f, b.y + 4.0f * s), h * 0.64f, -0.10f, s);
 
-    // Script logo: magenta glow, dark outline, cyan-to-pink fill.
-    const float titleSize = h * 0.5f;
+    // Bold pink/magenta cursive VImenu logo with cyan outer glow and dark inner outline.
+    const float titleSize = h * 0.58f;
     const char* title = "VImenu";
     const float tw = TextW(g_script, titleSize, title);
-    const ImVec2 tp(a.x + (w - tw) * 0.5f, a.y + h * 0.06f);
-    for (int pass = 0; pass < 2; ++pass) {
-        const float off = (pass == 0 ? 5.0f : 2.2f) * s;
-        const ImU32 col = pass == 0 ? IM_COL32(255, 42, 133, 50) : kColInk;
-        for (int i = 0; i < 8; ++i) {
-            const float ang = static_cast<float>(i) * 0.785398f;
+    const ImVec2 tp(a.x + (w - tw) * 0.5f, a.y + h * 0.02f);
+    for (int pass = 0; pass < 3; ++pass) {
+        const float off = (pass == 0 ? 5.2f : (pass == 1 ? 3.2f : 1.9f)) * s;
+        const ImU32 col = pass == 0 ? IM_COL32(0, 230, 255, 80)
+                        : pass == 1 ? IM_COL32(84, 248, 255, 165)
+                                    : kColInk;
+        for (int i = 0; i < 12; ++i) {
+            const float ang = static_cast<float>(i) * 0.523599f;
             dl->AddText(g_script, titleSize, ImVec2(tp.x + std::cos(ang) * off, tp.y + std::sin(ang) * off), col, title);
         }
     }
     const int vtx0 = dl->VtxBuffer.Size;
     dl->AddText(g_script, titleSize, tp, kColWhite, title);
-    ImGui::ShadeVertsLinearColorGradientKeepAlpha(dl, vtx0, dl->VtxBuffer.Size, tp, ImVec2(tp.x + tw, tp.y),
-                                                  IM_COL32(64, 240, 255, 255), IM_COL32(255, 92, 200, 255));
+    dl->AddText(g_script, titleSize, ImVec2(tp.x + std::max(0.9f, 1.1f * s), tp.y), kColWhite, title);
+    dl->AddText(g_script, titleSize, ImVec2(tp.x + std::max(0.4f, 0.5f * s), tp.y + 0.5f * s), kColWhite, title);
+    ImGui::ShadeVertsLinearColorGradientKeepAlpha(dl, vtx0, dl->VtxBuffer.Size, tp, ImVec2(tp.x, tp.y + titleSize),
+                                                  IM_COL32(255, 140, 228, 255), IM_COL32(214, 28, 148, 255));
 
-    const float subSize = h * 0.15f;
+    // Centered white "v1.0.1 • SANDBOX" subtitle.
+    const float subSize = h * 0.145f;
     const char* sub = "v" VIMENU_VERSION_STRING " \xE2\x80\xA2 SANDBOX";
     const float sw = TextW(g_body, subSize, sub);
     const ImVec2 sp(a.x + (w - sw) * 0.5f, b.y - subSize - 10.0f * s);
     for (int i = 0; i < 4; ++i) {
-        const float o = 1.6f * s;
+        const float o = 1.4f * s;
         dl->AddText(g_body, subSize, ImVec2(sp.x + ((i & 1) ? o : -o), sp.y + ((i & 2) ? o : -o)), kColInk, sub);
     }
     BoldText(dl, g_body, subSize, sp, kColWhite, sub);
 
     dl->PopClipRect();
-    dl->AddRectFilled(ImVec2(a.x, b.y - 3.0f * s), b, kColMagenta);
-}
-
-// Neon frame: a crisp edge with a soft outer glow.
-void NeonFrame(ImDrawList* dl, ImVec2 a, ImVec2 b, ImU32 col, float s) {
-    for (int i = 3; i >= 1; --i) {
-        const float g = static_cast<float>(i) * 2.0f * s;
-        const ImU32 glow = (col & 0x00FFFFFFu) | (static_cast<ImU32>(22 * (4 - i)) << IM_COL32_A_SHIFT);
-        dl->AddRect(ImVec2(a.x - g, a.y - g), ImVec2(b.x + g, b.y + g), glow, 0.0f, 0, 2.0f * s);
-    }
-    dl->AddRect(a, b, col, 0.0f, 0, std::max(1.0f, 1.5f * s));
+    dl->AddRectFilled(ImVec2(a.x, b.y - 2.0f * s), b, IM_COL32(180, 42, 175, 220));
 }
 
 void TextBox(const char* id, const char* hint, char* buf, size_t size, float x, float w, float s,
@@ -885,17 +924,19 @@ void Render(bool* open, Config& config) {
     const float displayW = io.DisplaySize.x > 0.0f ? io.DisplaySize.x : 1920.0f;
     const float displayH = io.DisplaySize.y > 0.0f ? io.DisplaySize.y : 1080.0f;
     const float s = std::max(0.5f, (displayH / 1080.0f) * config.menuScale);
-    const float panelW = std::min(displayW - 64.0f * s, 470.0f * s);
-    const float padX = std::round(22.0f * s);
-    const float bannerH = config.showBanner ? std::round(panelW * 0.32f) : 0.0f;
-    const float indexH = std::round(38.0f * s);
-    const float rowH = std::round(44.0f * s);
-    const float labelSize = 23.0f * s;
-    const float pillSize = 17.0f * s;
-    const float smallSize = 16.0f * s;
+    const float panelW = std::min(displayW - 64.0f * s, 390.0f * s);
+    const float padX = std::round(18.0f * s);
+    const float bannerH = config.showBanner ? std::round(panelW * 0.36f) : 0.0f;
+    const float indexH = std::round(36.0f * s);
+    const float rowH = std::round(40.0f * s);
+    const float labelSize = 20.5f * s;
+    const float pillSize = 15.0f * s;
+    const float pillMinW = std::round(92.0f * s);
+    const float smallSize = 15.5f * s;
+    const float panelRound = 8.0f * s;
 
     const float unit = displayH / 1080.0f;  // offsets are pixels at 1080p
-    const float margin = std::round(32.0f * s);
+    const float margin = std::round(28.0f * s);
     float px = (config.position % 2 == 0) ? margin : displayW - panelW - margin;
     float py = (config.position < 2) ? margin : (displayH - g_lastPanelH) * 0.5f;
     px = std::clamp(px + static_cast<float>(config.offsetX) * unit, 0.0f, std::max(0.0f, displayW - panelW));
@@ -910,10 +951,16 @@ void Render(bool* open, Config& config) {
                                         ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
                                         ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoBackground;
 
+    char counter[24]{};
+    std::snprintf(counter, sizeof(counter), "[%d/%d]", rowCount > 0 ? sel + 1 : 0, rowCount);
+    ImVec2 panelTop(std::round(px), std::round(py));
+    float panelBottom = panelTop.y;
+
     if (ImGui::Begin("##VImenu", nullptr, kFlags)) {
         ImDrawList* dl = ImGui::GetWindowDrawList();
         const float w = panelW;
         const ImVec2 top = ImGui::GetCursorScreenPos();
+        panelTop = top;
         if (ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
             ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
             back = true;
@@ -924,20 +971,22 @@ void Render(bool* open, Config& config) {
         dl->ChannelsSetCurrent(1);
 
         if (config.showBanner) {
-            Banner(dl, top, ImVec2(top.x + w, top.y + bannerH), s);
+            Banner(dl, top, ImVec2(top.x + w, top.y + bannerH), s, panelRound);
             ImGui::Dummy(ImVec2(w, bannerH));
         }
 
-        // Index bar: [i/n] and the current page.
+        // Sub-header index bar: [i/n] on the left; sub-page name on the right when drilled in.
         const ImVec2 ib = ImGui::GetCursorScreenPos();
-        dl->AddRectFilled(ib, ImVec2(ib.x + w, ib.y + indexH), kColIndexBar);
-        char counter[24]{};
-        std::snprintf(counter, sizeof(counter), "[%d/%d]", rowCount > 0 ? sel + 1 : 0, rowCount);
-        dl->AddText(g_body, 21.0f * s, ImVec2(ib.x + padX, ib.y + (indexH - 21.0f * s) * 0.5f), kColLavender, counter);
-        const char* crumb = g_page == kMain ? "MAIN MENU" : kPageNames[g_page];
-        const float cw = TextW(g_body, smallSize, crumb);
-        BoldText(dl, g_body, smallSize, ImVec2(ib.x + w - padX - cw, ib.y + (indexH - smallSize) * 0.5f),
-                 g_page == kMain ? kColSlate : kColMagenta, crumb);
+        dl->AddRectFilled(ib, ImVec2(ib.x + w, ib.y + indexH), kColIndexBar,
+                          config.showBanner ? 0.0f : panelRound,
+                          config.showBanner ? ImDrawFlags_None : ImDrawFlags_RoundCornersTop);
+        dl->AddText(g_body, 19.0f * s, ImVec2(ib.x + padX, ib.y + (indexH - 19.0f * s) * 0.5f), kColLavender, counter);
+        if (g_page != kMain) {
+            const char* crumb = kPageNames[g_page];
+            const float cw = TextW(g_body, smallSize, crumb);
+            BoldText(dl, g_body, smallSize, ImVec2(ib.x + w - padX - cw, ib.y + (indexH - smallSize) * 0.5f),
+                     kColMagenta, crumb);
+        }
         ImGui::Dummy(ImVec2(w, indexH));
 
         RowInput act{ nav.select, adjustX, nav.adjustAccel, nav.resetOrDelete };
@@ -947,8 +996,8 @@ void Render(bool* open, Config& config) {
         for (int i = firstRow; i < firstRow + visibleRows; ++i) {
             const RowDef& rd = rows[static_cast<size_t>(i)];
             if (rd.dashedBefore) {
-                DashedLine(dl, top.x + padX, top.x + w - padX, ImGui::GetCursorScreenPos().y + 10.0f * s, kColDash, s);
-                ImGui::Dummy(ImVec2(w, 20.0f * s));
+                DashedLine(dl, top.x + padX, top.x + w - padX, ImGui::GetCursorScreenPos().y + 8.0f * s, kColDash, s);
+                ImGui::Dummy(ImVec2(w, 16.0f * s));
             }
             const ImVec2 rMin = ImGui::GetCursorScreenPos();
             const ImVec2 rMax(rMin.x + w, rMin.y + rowH);
@@ -958,8 +1007,8 @@ void Render(bool* open, Config& config) {
             const bool clicked = ImGui::IsItemClicked(ImGuiMouseButton_Left);
             ImGui::PopID();
 
-            const float trackW = std::round(150.0f * s);
-            const ImVec2 trackMin(rMax.x - padX - trackW, rMax.y - std::round(7.0f * s));
+            const float trackW = std::round(136.0f * s);
+            const ImVec2 trackMin(rMax.x - padX - trackW, rMax.y - std::round(6.0f * s));
             const ImVec2 trackMax(rMax.x - padX, trackMin.y + std::max(2.0f, 3.0f * s));
             const bool onTrack = rd.slider >= 0.0f && hovered && io.MousePos.x >= trackMin.x &&
                                  io.MousePos.x <= trackMax.x && io.MousePos.y >= trackMin.y - 10.0f * s;
@@ -992,28 +1041,29 @@ void Render(bool* open, Config& config) {
             if (isSel) {
                 dl->AddRectFilledMultiColor(rMin, rMax, kColSelectL, kColSelectR, kColSelectR, kColSelectL);
             } else if (hovered) {
-                dl->AddRectFilled(rMin, rMax, IM_COL32(255, 255, 255, 14));
+                dl->AddRectFilled(rMin, rMax, IM_COL32(255, 255, 255, 16));
             }
             const float midY = rMin.y + rowH * 0.5f - (rd.slider >= 0.0f ? 3.0f * s : 0.0f);
             float rightW = 0.0f;
             switch (rd.badge) {
                 case Badge::On:
-                    rightW = Pill(dl, rMax.x - padX, midY, pillSize, "ENABLED", kColGreen, 0, kColGreenText, s);
+                    rightW = Pill(dl, rMax.x - padX, midY, pillSize, "ENABLED", kColGreen, 0, kColGreenText, s,
+                                  kColGreen, pillMinW);
                     break;
                 case Badge::Off:
-                    rightW = Pill(dl, rMax.x - padX, midY, pillSize, "DISABLED", IM_COL32(20, 14, 32, 200), kColSlate,
-                                  isSel ? kColWhite : kColSlate, s);
+                    rightW = Pill(dl, rMax.x - padX, midY, pillSize, "DISABLED", IM_COL32(18, 16, 26, 200),
+                                  IM_COL32(130, 128, 145, 220), isSel ? kColWhite : kColSlate, s, 0, pillMinW);
                     break;
                 case Badge::Action:
                     rightW = Pill(dl, rMax.x - padX, midY, pillSize, rd.value.c_str(), 0, isSel ? kColWhite : kColCyan,
                                   isSel ? kColWhite : kColCyan, s);
                     break;
                 case Badge::Chevron:
-                    Chevron(dl, rMax.x - padX, midY, 16.0f * s, kColWhite, std::max(2.0f, 3.0f * s));
-                    rightW = 16.0f * s;
+                    Chevron(dl, rMax.x - padX, midY, 13.0f * s, kColWhite, std::max(1.8f, 2.4f * s));
+                    rightW = 14.0f * s;
                     break;
                 case Badge::None: {
-                    const float vs = 20.0f * s;
+                    const float vs = 19.0f * s;
                     rightW = TextW(g_body, vs, rd.value.c_str());
                     BoldText(dl, g_body, vs, ImVec2(rMax.x - padX - rightW, midY - vs * 0.5f),
                              isSel ? kColWhite : kColCyan, rd.value.c_str());
@@ -1025,7 +1075,7 @@ void Render(bool* open, Config& config) {
                 dl->AddRectFilled(trackMin, ImVec2(trackMin.x + trackW * rd.slider, trackMax.y),
                                   isSel ? kColWhite : kColCyan);
             }
-            const float maxLabelW = std::max(40.0f, w - padX * 2.0f - rightW - 16.0f * s);
+            const float maxLabelW = std::max(40.0f, w - padX * 2.0f - rightW - 14.0f * s);
             const std::string label = rd.userText ? EllipsizeText(g_body, labelSize, rd.label, maxLabelW) : rd.label;
             BoldText(dl, g_body, labelSize, ImVec2(rMin.x + padX, midY - labelSize * 0.5f), kColWhite, label.c_str());
         }
@@ -1042,11 +1092,11 @@ void Render(bool* open, Config& config) {
         }
 
         if (g_page == kVehicle) {
-            ImGui::Dummy(ImVec2(w, 12.0f * s));
+            ImGui::Dummy(ImVec2(w, 10.0f * s));
             TextBox("##model", "Vehicle model name (Enter spawns)", g_modelName, sizeof(g_modelName), top.x + padX,
                     w - padX * 2.0f, s, [] { Send(SandboxCmd::SpawnVehicle, 0, 0, g_modelName); });
         } else if (g_page == kTeleport) {
-            ImGui::Dummy(ImVec2(w, 12.0f * s));
+            ImGui::Dummy(ImVec2(w, 10.0f * s));
             TextBox("##location", "Location name (blank = Location N)", g_locationName, sizeof(g_locationName),
                     top.x + padX, w - padX * 2.0f, s, [] {
                         if (MenuBridge::SaveCurrentLocation(g_locationName)) {
@@ -1059,67 +1109,90 @@ void Render(bool* open, Config& config) {
             rows[static_cast<size_t>(sel)].act(act);
         }
 
-        // Description and live status.
-        ImGui::Dummy(ImVec2(w, 12.0f * s));
-        {
+        // Description and live status: shown on sub-pages or while a live toast notice is active.
+        const bool noticeLive = !g_notice.empty() && ImGui::GetTime() < g_noticeUntil;
+        if (g_page != kMain || noticeLive) {
+            ImGui::Dummy(ImVec2(w, 8.0f * s));
             const ImVec2 p = ImGui::GetCursorScreenPos();
             DashedLine(dl, p.x + padX, p.x + w - padX, p.y, kColDash, s);
             const float innerW = w - padX * 2.0f;
             const char* desc = rowCount > 0 ? rows[static_cast<size_t>(sel)].desc.c_str() : "";
             const bool attached = rt.state == rage::RuntimeStatus::State::Attached;
-            const bool noticeLive = !g_notice.empty() && ImGui::GetTime() < g_noticeUntil;
             const std::string status = noticeLive ? g_notice
                                                   : (attached ? snap.status : ("Native bridge: " + rt.statusText));
-            const float dh = g_body->CalcTextSizeA(smallSize, FLT_MAX, innerW, desc).y;
+            float y = p.y + 8.0f * s;
+            if (g_page != kMain) {
+                const float dh = g_body->CalcTextSizeA(smallSize, FLT_MAX, innerW, desc).y;
+                dl->AddText(g_body, smallSize, ImVec2(p.x + padX, y), kColLavender, desc, nullptr, innerW);
+                y += dh + 5.0f * s;
+            }
             const float sh = g_body->CalcTextSizeA(smallSize, FLT_MAX, innerW, status.c_str()).y;
-            float y = p.y + 10.0f * s;
-            dl->AddText(g_body, smallSize, ImVec2(p.x + padX, y), kColLavender, desc, nullptr, innerW);
-            y += dh + 6.0f * s;
-            dl->AddText(g_body, smallSize, ImVec2(p.x + padX, y), (attached || noticeLive) ? kColCyan : kColMagenta, status.c_str(),
-                        nullptr, innerW);
-            ImGui::Dummy(ImVec2(w, (y - p.y) + sh + 12.0f * s));
+            dl->AddText(g_body, smallSize, ImVec2(p.x + padX, y), (attached || noticeLive) ? kColCyan : kColMagenta,
+                        status.c_str(), nullptr, innerW);
+            ImGui::Dummy(ImVec2(w, (y - p.y) + sh + 10.0f * s));
+        } else {
+            ImGui::Dummy(ImVec2(w, 8.0f * s));
         }
         const float bodyBottom = ImGui::GetCursorScreenPos().y;
+        panelBottom = bodyBottom;
 
         dl->ChannelsSetCurrent(0);
-        dl->AddRectFilled(ImVec2(top.x, top.y + bannerH), ImVec2(top.x + w, bodyBottom), kColPanel);
-        dl->AddRectFilled(ImVec2(top.x, top.y + bannerH + indexH), ImVec2(top.x + w, bodyBottom),
-                          (kColRow & 0x00FFFFFFu) | (0x40u << IM_COL32_A_SHIFT));
+        dl->AddRectFilled(ImVec2(top.x, top.y + bannerH), ImVec2(top.x + w, bodyBottom), kColPanel, panelRound,
+                          ImDrawFlags_RoundCornersBottom);
         dl->ChannelsMerge();
-        NeonFrame(dl, top, ImVec2(top.x + w, bodyBottom), kColMagenta, s);
+        dl->AddRect(top, ImVec2(top.x + w, bodyBottom), IM_COL32(255, 255, 255, 26), panelRound,
+                    ImDrawFlags_RoundCornersAll, std::max(1.0f, 1.0f * s));
 
-        // Footer prompt bar.
-        if (config.showFooter) {
-            ImGui::Dummy(ImVec2(w, 12.0f * s));
-            const ImVec2 f = ImGui::GetCursorScreenPos();
-            const std::string legend =
-                " / D-Pad] Navigate | [ENTER / A] Select | [BACK / B] Back | [" +
-                WideToAscii(FriendlyKeyName(config.controls.keyToggleMenu)) + " / " +
-                WideToAscii(FriendlyPadName(config.controls.padChordMod)) + "+" +
-                WideToAscii(FriendlyPadName(config.controls.padToggleMenu)) + "] Close";
-            const float footPad = 10.0f * s;
-            const float counterW = TextW(g_body, smallSize, counter);
-            const float legendMax = w - padX * 2.0f - counterW - 12.0f * s;
-            const float arrowsW = smallSize * (0.42f * 2.0f + 0.12f) + 2.0f * s;
-            const float legendW =
-                std::max(1.0f, TextW(g_body, smallSize, "[") + arrowsW + TextW(g_body, smallSize, legend.c_str()));
-            const float legendSize = std::min(smallSize, smallSize * legendMax / legendW);
-            const float footH = smallSize + footPad * 2.0f;
-            dl->AddRectFilled(f, ImVec2(f.x + w, f.y + footH), kColFooter);
-            dl->AddLine(f, ImVec2(f.x + w, f.y), kColCyan, std::max(1.0f, 1.5f * s));
-            // "[" + drawn arrows + the rest, on one baseline.
-            float lx = f.x + padX;
-            const float ly = f.y + (footH - legendSize) * 0.5f;
-            dl->AddText(g_body, legendSize, ImVec2(lx, ly), kColWhite, "[");
-            lx += TextW(g_body, legendSize, "[") + 1.0f * s;
-            lx += UpDownArrows(dl, ImVec2(lx, ly), legendSize, kColWhite) + 1.0f * s;
-            dl->AddText(g_body, legendSize, ImVec2(lx, ly), kColWhite, legend.c_str());
-            dl->AddText(g_body, smallSize, ImVec2(f.x + w - padX - counterW, f.y + footPad), kColLavender, counter);
-            ImGui::Dummy(ImVec2(w, footH));
-        }
-        g_lastPanelH = ImGui::GetWindowSize().y;
+        g_lastPanelH = bodyBottom - top.y;
     }
     ImGui::End();
+
+    // Footer prompt bar: clean dark bar below the panel wide enough to keep the full legend crisp.
+    if (config.showFooter) {
+        std::string closeHint = WideToAscii(FriendlyKeyName(config.controls.keyToggleMenu));
+        if (config.controls.padChordMod != 0 && config.controls.padToggleMenu != 0) {
+            closeHint += " / " + WideToAscii(FriendlyPadName(config.controls.padChordMod)) + "+" +
+                         WideToAscii(FriendlyPadName(config.controls.padToggleMenu));
+        }
+        const std::string legend =
+            "] Navigate | [ENTER] Select | [BACKSPACE / NUM 0] Back | [" + closeHint + "] Close";
+        const float footFontSize = 16.0f * s;
+        const float footPadX = 16.0f * s;
+        const float footPadY = 8.0f * s;
+        const float counterW = TextW(g_body, footFontSize, counter);
+        const float arrowsW = footFontSize * (0.42f * 2.0f + 0.12f) + 2.0f * s;
+        const float naturalLegendW =
+            TextW(g_body, footFontSize, "[") + arrowsW + TextW(g_body, footFontSize, legend.c_str());
+        const float desiredW = std::max(panelW, naturalLegendW + counterW + footPadX * 2.0f + 22.0f * s);
+        const float footW = std::min(displayW - margin * 2.0f, desiredW);
+        const float footH = footFontSize + footPadY * 2.0f;
+        const float footX = (config.position % 2 == 0)
+                                ? panelTop.x
+                                : std::max(margin, panelTop.x + panelW - footW);
+        const float footY = std::min(displayH - footH - 8.0f * s, panelBottom + 8.0f * s);
+        const float maxLegendW = std::max(40.0f, footW - footPadX * 2.0f - counterW - 14.0f * s);
+        const float legendSize = std::min(footFontSize, footFontSize * maxLegendW / std::max(1.0f, naturalLegendW));
+
+        ImGui::SetNextWindowPos(ImVec2(std::round(footX), std::round(footY)), ImGuiCond_Always);
+        ImGui::SetNextWindowSize(ImVec2(std::round(footW), std::round(footH)), ImGuiCond_Always);
+        constexpr ImGuiWindowFlags kFooterFlags = kFlags | ImGuiWindowFlags_NoInputs;
+        if (ImGui::Begin("##VImenuFooter", nullptr, kFooterFlags)) {
+            ImDrawList* fdl = ImGui::GetWindowDrawList();
+            const ImVec2 f = ImGui::GetCursorScreenPos();
+            fdl->AddRectFilled(f, ImVec2(f.x + footW, f.y + footH), kColFooter, 5.0f * s);
+            fdl->AddRect(f, ImVec2(f.x + footW, f.y + footH), IM_COL32(255, 255, 255, 20), 5.0f * s, 0, 1.0f);
+            float lx = f.x + footPadX;
+            const float ly = f.y + (footH - legendSize) * 0.5f;
+            fdl->AddText(g_body, legendSize, ImVec2(lx, ly), kColLavender, "[");
+            lx += TextW(g_body, legendSize, "[") + 1.0f * s;
+            lx += UpDownArrows(fdl, ImVec2(lx, ly), legendSize, kColLavender) + 1.0f * s;
+            fdl->AddText(g_body, legendSize, ImVec2(lx, ly), kColLavender, legend.c_str());
+            fdl->AddText(g_body, footFontSize, ImVec2(f.x + footW - footPadX - counterW, f.y + (footH - footFontSize) * 0.5f),
+                         kColLavender, counter);
+            ImGui::Dummy(ImVec2(footW, footH));
+        }
+        ImGui::End();
+    }
     ImGui::PopStyleVar(4);
 
     bool close = false;

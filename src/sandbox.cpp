@@ -222,6 +222,34 @@ void Sandbox::ApplyToggles(const vise_host_api_v1* host, const SandboxToggles& t
         shieldedVehicle_ = vehicle_;
     }
 
+    // Anti-gravity: disables gravity on the player ped and current vehicle, restoring it cleanly when turned off.
+    if (antiGravPed_.valid() && (!t.antiGravity || !Same(antiGravPed_, ped_))) {
+        const Entity oldPed(host, antiGravPed_);
+        if (oldPed.exists()) {
+            (void)oldPed.set_has_gravity(true);
+        }
+        antiGravPed_ = {};
+    }
+    if (antiGravVeh_.valid() && (!t.antiGravity || !Same(antiGravVeh_, vehicle_))) {
+        const Entity oldVeh(host, antiGravVeh_);
+        if (oldVeh.exists()) {
+            (void)oldVeh.set_has_gravity(true);
+            (void)Vehicle(host, antiGravVeh_).set_gravity(true);
+        }
+        antiGravVeh_ = {};
+    }
+    if (t.antiGravity) {
+        if (ped_.valid()) {
+            (void)Entity(host, ped_).set_has_gravity(false);
+            antiGravPed_ = ped_;
+        }
+        if (vehicle_.valid()) {
+            (void)Entity(host, vehicle_).set_has_gravity(false);
+            (void)Vehicle(host, vehicle_).set_gravity(false);
+            antiGravVeh_ = vehicle_;
+        }
+    }
+
     const float power = std::clamp(t.vehPowerMult, 1.0f, 10.0f);
     if (vehicle_.valid() && (power > 1.001f || Same(poweredVehicle_, vehicle_))) {
         const Vehicle v(host, vehicle_);
