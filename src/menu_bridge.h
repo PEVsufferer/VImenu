@@ -1,0 +1,39 @@
+#pragma once
+
+// Mailbox between the DX12 render thread (menu) and the hooked script thread (sandbox).
+
+#include "rage/rage_runtime.h"
+#include "sandbox.h"
+#include "waypoints.h"
+
+#include <filesystem>
+#include <string>
+#include <vector>
+
+namespace vc::MenuBridge {
+
+// Loads saved locations and starts the script-thread runtime. Render thread, first frame.
+void Initialize(const std::filesystem::path& moduleDir);
+
+// Render thread: persistent toggles and one-shot commands for the next script tick.
+SandboxToggles GetToggles();
+void SetToggles(const SandboxToggles& toggles);
+void Send(SandboxCommand cmd);
+
+// Free-fly: F6 flips the noclip toggle; the render thread feeds the current stick / key state.
+void ToggleNoclip();
+void SetNoclipInput(const NoclipInput& in);
+
+SandboxSnapshot GetSnapshot();
+rage::RuntimeStatus GetRuntimeStatus();
+
+// Saved locations (VImenuWaypoints.ini), render thread only.
+const std::vector<Waypoint>& SavedLocations();
+bool SaveCurrentLocation(const std::string& name);
+bool DeleteLocation(size_t index);
+void TeleportToLocation(size_t index);
+
+// DLL_PROCESS_DETACH: loader-lock safe teardown.
+void RestoreForProcessExit();
+
+} // namespace vc::MenuBridge

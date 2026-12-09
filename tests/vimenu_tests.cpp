@@ -1,0 +1,1276 @@
+// Self-checks for VImenu's standalone Native Bridge runtime, camera math, session logic,
+// waypoints persistence, config, input curves, and launcher utilities. Exit code = failures.
+
+#include "cli.h"
+#include "config.h"
+#include "input.h"
+#include "processes.h"
+#include "rage/fault_guard.h"
+#include "rage/game_memory.h"
+#include "rage/inline_hook.h"
+#include "rage/rage_runtime.h"
+#include "rage/script_scheduler.h"
+#include "rage/vise_sdk.h"
+#include "sandbox.h"
+#include "targets.h"
+#include "waypoints.h"
+
+#include <bit>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace {
+
+int g_failures = 0;
+int g_checks = 0;
+
+#define CHECK(cond)                                                     \
+    do {                                                                \
+        ++g_checks;                                                     \
+        if (!(cond)) {                                                  \
+            std::printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond); \
+            ++g_failures;                                               \
+        }                                                               \
+    } while (0)
+
+bool Near(float a, float b, float eps = 1e-3f) {
+    return std::fabs(a - b) <= eps;
+}
+
+bool Near3(const float* v, float x, float y, float z, float eps = 1e-4f) {
+    return Near(v[0], x, eps) && Near(v[1], y, eps) && Near(v[2], z, eps);
+}
+
+std::filesystem::path TempDir(const wchar_t* name) {
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / name;
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    return dir;
+}
+
+void WriteText(const std::filesystem::path& path, const char* text) {
+    std::ofstream(path, std::ios::binary) << text;
+}
+
+// ------------------------------------------------------------------ standalone VISE runtime checks
+
+void TestPeHeaderInspector() {
+    std::vector<std::byte> buf(4096, std::byte{ 0 });
+    CHECK(!vc::rage::InspectPeHeader(buf).has_value());
+
+    // Build minimal valid PE32+ image header with expected Native Bridge stamp & size.
+    buf[0] = std::byte{ 'M' };
+    buf[1] = std::byte{ 'Z' };
+    const uint32_t lfanew = 0x80u;
+    std::memcpy(buf.data() + 0x3Cu, &lfanew, 4);
+    buf[lfanew + 0] = std::byte{ 'P' };
+    buf[lfanew + 1] = std::byte{ 'E' };
+    const uint16_t machine = 0x8664u;
+    const uint32_t stamp = vc::rage::kExpectedCoffTimestamp;
+    const uint16_t optSize = 0xF0u;
+    std::memcpy(buf.data() + lfanew + 4u, &machine, 2);
+    std::memcpy(buf.data() + lfanew + 8u, &stamp, 4);
+    std::memcpy(buf.data() + lfanew + 20u, &optSize, 2);
+    const size_t optOff = lfanew + 24u;
+    const uint16_t magic = 0x020Bu;
+    const uint32_t imgSize = vc::rage::kExpectedImageSize;
+    std::memcpy(buf.data() + optOff, &magic, 2);
+    std::memcpy(buf.data() + optOff + 56u, &imgSize, 4);
+
+    const auto id = vc::rage::InspectPeHeader(buf);
+    CHECK(id.has_value());
+    if (id.has_value()) {
+        CHECK(id->machine == 0x8664u);
+        CHECK(id->imageSize == vc::rage::kExpectedImageSize);
+        CHECK(id->coffTimestamp == vc::rage::kExpectedCoffTimestamp);
+    }
+}
+
+void TestPdataStubExtractor() {
+    uint8_t img[128]{};
+    // Case 1: js short (`78 rel8`) + `mov rcx, imm64` (`48 B9 <u64>`)
+    // Offset 0: cmp dword ptr [rcx+10h], 0  (83 79 10 00)
+    // Offset 4: js +8                        (78 08)  -> target = 6 + 8 = 14
+    // Offset 14: mov rcx, 0x99BABF1DDA091077 (48 B9 ...)
+    img[0] = 0x83u; img[1] = 0x79u; img[2] = 0x10u; img[3] = 0x00u;
+    img[4] = 0x78u; img[5] = 0x08u;
+    img[14] = 0x48u; img[15] = 0xB9u;
+    const uint64_t hash1 = 0x99BABF1DDA091077ULL;
+    std::memcpy(img + 16, &hash1, sizeof(hash1));
+
+    uint64_t outHash = 0u;
+    CHECK(vc::rage::ExtractNativeHashFromStub(img, img, img + sizeof(img), 0u, outHash));
+    CHECK(outHash == hash1);
+    CHECK(vc::rage::ExtractNativeHashFromStub(img, img, img + sizeof(img), hash1, outHash));
+    CHECK(!vc::rage::ExtractNativeHashFromStub(img, img, img + sizeof(img), 0x1234ULL, outHash));
+
+    // Case 2: js near (`0F 88 rel32`) + `mov r8, imm64` (`49 B8 <u64>`)
+    uint8_t img2[128]{};
+    img2[0] = 0x48u; img2[1] = 0x83u; img2[2] = 0xECu; img2[3] = 0x28u; // sub rsp, 28h
+    img2[4] = 0x83u; img2[5] = 0x79u; img2[6] = 0x10u; img2[7] = 0x00u; // cmp dword ptr [rcx+10h], 0
+    img2[8] = 0x0Fu; img2[9] = 0x88u;
+    const int32_t rel32 = 20; // target = 14 + 20 = 34
+    std::memcpy(img2 + 10, &rel32, sizeof(rel32));
+    img2[34] = 0x49u; img2[35] = 0xB8u;
+    const uint64_t hash2 = 0x15B993B9A8320786ULL;
+    std::memcpy(img2 + 36, &hash2, sizeof(hash2));
+
+    outHash = 0u;
+    CHECK(vc::rage::ExtractNativeHashFromStub(img2, img2, img2 + sizeof(img2), 0u, outHash));
+    CHECK(outHash == hash2);
+
+    // Malformed stub without cmp [rcx+10h],0 must be rejected.
+    uint8_t bad[32]{};
+    CHECK(!vc::rage::ExtractNativeHashFromStub(bad, bad, bad + sizeof(bad), 0u, outHash));
+}
+
+void TestScriptTickSchedulerAndPin() {
+    using Clock = vc::rage::ScriptTickScheduler::Clock;
+    vc::rage::ScriptTickScheduler sched;
+    const auto interval = std::chrono::milliseconds(16);
+    sched.Reset(interval);
+
+    const Clock::time_point t0 = Clock::now();
+    // Ambient script defers inside fallback window.
+    CHECK(sched.Evaluate(t0, true, false, false, false) == vc::rage::ScriptTickDecision::Defer);
+    // Rich gameplay script dispatches immediately.
+    CHECK(sched.Evaluate(t0 + std::chrono::milliseconds(1), true, true, true, true) ==
+          vc::rage::ScriptTickDecision::DispatchRich);
+    const double dt = sched.CommitDispatch(t0 + std::chrono::milliseconds(1));
+    CHECK(dt >= 0.001 && dt <= 0.25);
+
+    // RichThreadPin locks onto rich thread and skips other threads while due within fallback window.
+    sched.richPin.NoteProbed(t0, 0x1234u, true);
+    CHECK(sched.richPin.Observe(t0 + std::chrono::milliseconds(5), interval, 0x5678u, true) ==
+          vc::rage::RichThreadPin::Gate::Skip);
+    CHECK(sched.richPin.Observe(t0 + std::chrono::milliseconds(5), interval, 0x1234u, true) ==
+          vc::rage::RichThreadPin::Gate::Proceed);
+
+    // ProgramTaskFlagsCache maps (program, rangeCount) accurately and invalidates when rangeCount changes.
+    vc::rage::ProgramTaskFlagsCache<4> cache;
+    int scans = 0;
+    auto scan = [&](uintptr_t, uint32_t rc) -> std::optional<uint8_t> {
+        ++scans;
+        return static_cast<uint8_t>(rc == 3 ? 0x07u : 0x01u);
+    };
+    CHECK(cache.LookupOrScan(0x1000u, 3u, scan) == 0x07u && scans == 1);
+    CHECK(cache.LookupOrScan(0x1000u, 3u, scan) == 0x07u && scans == 1); // cached hit
+    CHECK(cache.LookupOrScan(0x1000u, 4u, scan) == 0x01u && scans == 2); // range count changed -> rescan
+}
+
+void NullDerefThunk(void*) {
+    volatile int* p = nullptr;
+    *p = 42;
+}
+
+void GoodThunk(void* user) {
+    *static_cast<int*>(user) = 123;
+}
+
+void TestFaultGuard() {
+    int okVal = 0;
+    const auto rOk = vc::rage::InvokeGuarded(&GoodThunk, &okVal);
+    CHECK(!rOk.faulted && okVal == 123);
+
+    const auto rBad = vc::rage::InvokeGuarded(&NullDerefThunk, nullptr);
+    CHECK(rBad.faulted && rBad.exception_code == EXCEPTION_ACCESS_VIOLATION);
+}
+
+using StubFn = int (*)(int);
+std::atomic<void*> g_chainOrigA{ nullptr };
+std::atomic<void*> g_chainOrigB{ nullptr };
+int g_chainHitsA = 0;
+int g_chainHitsB = 0;
+
+int ChainDetourA(int x) {
+    ++g_chainHitsA;
+    auto* orig = reinterpret_cast<StubFn>(g_chainOrigA.load(std::memory_order_acquire));
+    return orig ? orig(x + 10) : -1;
+}
+
+int ChainDetourB(int x) {
+    ++g_chainHitsB;
+    auto* orig = reinterpret_cast<StubFn>(g_chainOrigB.load(std::memory_order_acquire));
+    return orig ? orig(x + 100) : -1;
+}
+
+void TestInlineHookChaining() {
+    // Allocate a synthetic x64 function: 19 NOPs (matching kScriptTickPatchLen) + `lea eax, [rcx+1]; ret`.
+    auto* code = static_cast<uint8_t*>(
+        VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    CHECK(code != nullptr);
+    if (!code) {
+        return;
+    }
+
+    std::array<uint8_t, 19> expectedPrologue{};
+    expectedPrologue.fill(0x90u);
+    std::memcpy(code, expectedPrologue.data(), expectedPrologue.size());
+    code[19] = 0x8Du; code[20] = 0x41u; code[21] = 0x01u; // lea eax, [rcx + 1]
+    code[22] = 0xC3u;                                     // ret
+    FlushInstructionCache(GetCurrentProcess(), code, 32);
+
+    auto fn = reinterpret_cast<StubFn>(code);
+    CHECK(fn(10) == 11);
+
+    // 1. Install first hook (simulating external VISE patching FF 25 00 00 00 00 <detourA> + NOPs).
+    g_chainOrigA.store(nullptr, std::memory_order_relaxed);
+    g_chainOrigB.store(nullptr, std::memory_order_relaxed);
+    g_chainHitsA = 0;
+    g_chainHitsB = 0;
+
+    vc::rage::InlineHook hookA;
+    std::string err;
+    CHECK(hookA.Install(code, reinterpret_cast<void*>(&ChainDetourA), expectedPrologue, expectedPrologue.size(),
+                        &err, &g_chainOrigA));
+    CHECK(hookA.Installed() && !hookA.IsChained());
+    CHECK(code[0] == 0xFFu && code[1] == 0x25u);
+    CHECK(fn(10) == 21 && g_chainHitsA == 1);
+
+    // 2. Chain second hook (simulating VImenu attaching after external VISE).
+    vc::rage::InlineHook hookB;
+    CHECK(hookB.Install(code, reinterpret_cast<void*>(&ChainDetourB), expectedPrologue, expectedPrologue.size(),
+                        &err, &g_chainOrigB));
+    CHECK(hookB.Installed() && hookB.IsChained());
+    CHECK(g_chainOrigB.load(std::memory_order_acquire) == reinterpret_cast<void*>(&ChainDetourA));
+    CHECK(fn(10) == 121 && g_chainHitsB == 1 && g_chainHitsA == 2);
+
+    // 3. Exit restore on hookA while hookB is still at head must NOT clobber hookB's jump target.
+    hookA.RestoreBytesForProcessExit();
+    uint64_t headTarget = 0u;
+    std::memcpy(&headTarget, code + 6, sizeof(headTarget));
+    CHECK(headTarget == reinterpret_cast<uint64_t>(&ChainDetourB));
+    CHECK(fn(10) == 121 && g_chainHitsB == 2 && g_chainHitsA == 3);
+
+    // 4. Uninstalling hookB restores hookA cleanly without freeing hookA's detour.
+    CHECK(hookB.Uninstall());
+    std::memcpy(&headTarget, code + 6, sizeof(headTarget));
+    CHECK(headTarget == reinterpret_cast<uint64_t>(&ChainDetourA));
+    CHECK(fn(10) == 21 && g_chainHitsB == 2 && g_chainHitsA == 4);
+
+    // 5. Now that hookA is back at head, exit restore & uninstall restore the original prologue.
+    hookA.RestoreBytesForProcessExit();
+    CHECK(std::memcmp(code, expectedPrologue.data(), expectedPrologue.size()) == 0);
+    CHECK(fn(10) == 11);
+    CHECK(hookA.Uninstall());
+
+    VirtualFree(code, 0, MEM_RELEASE);
+}
+
+// ------------------------------------------------------------------ Sandbox against a mock host
+
+struct MockWorld {
+    bool playerValid = true;
+    bool inVehicle = false;
+    bool modelValid = false;
+    bool modelVehicle = false;
+    bool modelLoaded = false;
+    vise::NativeHandle pedHandle{ 0xAAA111ULL, 0xBBB222ULL };
+    vise::NativeHandle vehHandle{ 0xCCC333ULL, 0xDDD444ULL };
+    vise::Vec3 pedPos{ 10.0f, 20.0f, 30.0f };
+    vise::Vec3 vehPos{ 15.0f, 25.0f, 30.0f };
+    vise::Vec3 velocity{};
+    vise::Vec3 lastSetVelocity{};
+    int setVelocityCalls = 0;
+    int32_t maxWanted = 5;
+    int clearWantedCalls = 0;
+    int modelRequests = 0;
+    int modelReleases = 0;
+    float groundZResult = 44.0f;
+    int groundProbes = 0;
+    int loadSceneStops = 0;
+    bool frozen = false;
+    bool focusActive = false;
+    // Sandbox feature additions.
+    float timeScale = 1.0f;
+    float vehDensity = -1.0f;
+    float vehDensityCap = 1.0f;
+    float pedDensity = -1.0f;
+    float scenarioDensity = -1.0f;
+    int vehDensityCalls = 0;
+    bool canRagdoll = true;
+    bool windscreenFlag = true;
+    bool collision = true;
+    bool hornPressed = false;
+    bool explosiveAmmo = false;
+    int removeWeaponsCalls = 0;
+    int targetingMode = -1;
+    int clearAreaCalls = 0;
+    float clearAreaRadius = 0.0f;
+    uint64_t clearAreaFlags = 0u;
+    bool vehMissionClaimed = false;
+    bool vehMissionGrab = true;
+    bool vehClaimedBeforeClear = false;
+    // A second ped: the character the player switched away from.
+    vise::NativeHandle otherPed{};
+    bool otherCanRagdoll = true;
+    int bloodCalls = 0;
+    int wetCalls = 0;
+    int flipCalls = 0;
+    float lastForwardSpeed = -1.0f;
+};
+
+float ArgF(uint64_t cell) {
+    return std::bit_cast<float>(static_cast<uint32_t>(cell & 0xFFFFFFFFu));
+}
+
+vise::Vec3 UnpackVec3Args(const uint64_t* args) {
+    return {
+        std::bit_cast<float>(static_cast<uint32_t>(args[0] & 0xFFFFFFFFu)),
+        std::bit_cast<float>(static_cast<uint32_t>(args[0] >> 32u)),
+        std::bit_cast<float>(static_cast<uint32_t>(args[1] & 0xFFFFFFFFu)),
+    };
+}
+
+void PackVec3Returns(vise_native_ctx_v1* ctx, vise::Vec3 v) {
+    ctx->return_count = 2u;
+    ctx->returns[0] = static_cast<uint64_t>(std::bit_cast<uint32_t>(v.x)) |
+                      (static_cast<uint64_t>(std::bit_cast<uint32_t>(v.y)) << 32u);
+    ctx->returns[1] = static_cast<uint64_t>(std::bit_cast<uint32_t>(v.z));
+}
+
+void ReturnBool(vise_native_ctx_v1* ctx, bool v) {
+    ctx->return_count = 1u;
+    ctx->returns[0] = v ? 1u : 0u;
+}
+
+vise_status_t VISE_CALL MockInvokeNative(void* user, uint64_t hash, vise_native_ctx_v1* ctx) {
+    auto* m = static_cast<MockWorld*>(user);
+    if (!m || !ctx) {
+        return VISE_ERR_INVALID_ARG;
+    }
+    ctx->return_count = 0u;
+
+    namespace N = vise::natives;
+    const vise::NativeHandle h{ ctx->args[0], ctx->args[1] };
+    const bool isVeh = h.lo == m->vehHandle.lo && h.hi == m->vehHandle.hi;
+    switch (hash) {
+        case N::PLAYER::GET_PLAYER_PED:
+        case N::PLAYER::PLAYER_PED_ID:
+            ctx->return_count = 2u;
+            if (m->playerValid) {
+                ctx->returns[0] = m->pedHandle.lo;
+                ctx->returns[1] = m->pedHandle.hi;
+            }
+            return VISE_OK;
+        case N::PED::GET_VEHICLE_PED_IS_USING:
+            ctx->return_count = 2u;
+            if (m->inVehicle) {
+                ctx->returns[0] = m->vehHandle.lo;
+                ctx->returns[1] = m->vehHandle.hi;
+            }
+            return VISE_OK;
+        case N::ENTITY::DOES_ENTITY_EXIST:
+            ReturnBool(ctx, (h.lo == m->pedHandle.lo && m->playerValid) || (isVeh && m->inVehicle) ||
+                                (m->otherPed.valid() && h.lo == m->otherPed.lo));
+            return VISE_OK;
+        case N::ENTITY::GET_ENTITY_COORDS:
+            PackVec3Returns(ctx, isVeh ? m->vehPos : m->pedPos);
+            return VISE_OK;
+        case N::ENTITY::GET_ENTITY_FORWARD_VECTOR:
+            PackVec3Returns(ctx, { 0.0f, 1.0f, 0.0f });
+            return VISE_OK;
+        case N::ENTITY::GET_ENTITY_VELOCITY:
+            PackVec3Returns(ctx, m->velocity);
+            return VISE_OK;
+        case N::ENTITY::SET_ENTITY_VELOCITY:
+            m->lastSetVelocity = UnpackVec3Args(ctx->args + 2);
+            ++m->setVelocityCalls;
+            return VISE_OK;
+        case N::PLAYER::SET_MAX_WANTED_LEVEL:
+            m->maxWanted = static_cast<int32_t>(ctx->args[0]);
+            return VISE_OK;
+        case N::PLAYER::CLEAR_PLAYER_WANTED_LEVEL:
+            ++m->clearWantedCalls;
+            return VISE_OK;
+        case N::STREAMING::IS_MODEL_VALID:
+            ReturnBool(ctx, m->modelValid);
+            return VISE_OK;
+        case N::STREAMING::IS_MODEL_A_VEHICLE:
+            ReturnBool(ctx, m->modelVehicle);
+            return VISE_OK;
+        case N::STREAMING::HAS_MODEL_LOADED:
+            ReturnBool(ctx, m->modelLoaded);
+            return VISE_OK;
+        case N::STREAMING::REQUEST_MODEL:
+            ++m->modelRequests;
+            return VISE_OK;
+        case N::STREAMING::SET_MODEL_AS_NO_LONGER_NEEDED:
+            ++m->modelReleases;
+            return VISE_OK;
+        case N::ENTITY::FREEZE_ENTITY_POSITION:
+            m->frozen = ctx->args[2] != 0u;
+            return VISE_OK;
+        case N::ENTITY::_SET_ENTITY_COORDS_AND_HEADING_NO_OFFSET:
+        case N::ENTITY::SET_ENTITY_COORDS_NO_OFFSET:
+            (isVeh ? m->vehPos : m->pedPos) = UnpackVec3Args(ctx->args + 2);
+            return VISE_OK;
+        case N::CAMERA::GET_GAMEPLAY_CAM_ROT:
+            PackVec3Returns(ctx, { 0.0f, 0.0f, 0.0f });
+            return VISE_OK;
+        case N::ENTITY::SET_ENTITY_COLLISION:
+            m->collision = ctx->args[2] != 0u;
+            return VISE_OK;
+        case N::PED::SET_PED_CAN_RAGDOLL:
+            (m->otherPed.valid() && h.lo == m->otherPed.lo ? m->otherCanRagdoll : m->canRagdoll) = ctx->args[2] != 0u;
+            return VISE_OK;
+        case N::PED::SET_PED_CONFIG_FLAG:
+            if (static_cast<int32_t>(ctx->args[2]) == 32) {
+                m->windscreenFlag = ctx->args[3] != 0u;
+            }
+            return VISE_OK;
+        case N::MISC::SET_TIME_SCALE:
+            m->timeScale = ArgF(ctx->args[0]);
+            return VISE_OK;
+        case N::VEHICLE::_SET_VEHICLE_DENSITY_MULTIPLIER_CAP:
+            m->vehDensityCap = ArgF(ctx->args[0]);
+            return VISE_OK;
+        case N::VEHICLE::SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME:
+            m->vehDensity = ArgF(ctx->args[0]);
+            ++m->vehDensityCalls;
+            return VISE_OK;
+        case N::VEHICLE::SET_RANDOM_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME:
+            return VISE_OK;
+        case N::PED::SET_PED_DENSITY_MULTIPLIER_THIS_FRAME:
+            m->pedDensity = ArgF(ctx->args[0]);
+            return VISE_OK;
+        case N::PED::SET_SCENARIO_PED_DENSITY_MULTIPLIER_THIS_FRAME:
+            m->scenarioDensity = ArgF(ctx->args[0]);
+            return VISE_OK;
+        case N::PED::_IS_PED_PRESSING_HORN:
+            ReturnBool(ctx, m->hornPressed);
+            return VISE_OK;
+        case N::PLAYER::_SET_EXPLOSIVE_AMMO_CHEAT:
+            m->explosiveAmmo = ctx->args[1] != 0u;
+            return VISE_OK;
+        case 0x85733301156C236FULL:  // remove all weapons
+            ++m->removeWeaponsCalls;
+            return VISE_OK;
+        case N::PLAYER::SET_PLAYER_TARGETING_MODE:
+            m->targetingMode = static_cast<int>(ctx->args[0]);
+            return VISE_OK;
+        case N::MISC::CLEAR_AREA:
+            ++m->clearAreaCalls;
+            m->clearAreaRadius = ArgF(ctx->args[2]);
+            m->clearAreaFlags = ctx->args[3];
+            m->vehClaimedBeforeClear = m->vehMissionClaimed;
+            return VISE_OK;
+        case N::ENTITY::SET_ENTITY_AS_MISSION_ENTITY:
+            if (isVeh) {
+                m->vehMissionClaimed = ctx->args[2] != 0u;
+                m->vehMissionGrab = ctx->args[3] != 0u;
+            }
+            return VISE_OK;
+        case N::MISC::CLEAR_AREA_OF_PEDS:
+            return VISE_OK;
+        case N::PED::CLEAR_PED_BLOOD_DAMAGE:
+            ++m->bloodCalls;
+            return VISE_OK;
+        case N::PED::CLEAR_PED_WETNESS:
+            ++m->wetCalls;
+            return VISE_OK;
+        case N::VEHICLE::SET_VEHICLE_ON_GROUND_PROPERLY:
+            ++m->flipCalls;
+            return VISE_OK;
+        case N::VEHICLE::SET_VEHICLE_FORWARD_SPEED:
+            m->lastForwardSpeed = ArgF(ctx->args[2]);
+            return VISE_OK;
+        case N::STREAMING::SET_FOCUS_POS_AND_VEL:
+            m->focusActive = true;
+            return VISE_OK;
+        case N::STREAMING::CLEAR_FOCUS:
+            m->focusActive = false;
+            return VISE_OK;
+        case N::STREAMING::IS_PLAYER_SWITCH_IN_PROGRESS:
+        case N::STREAMING::IS_LOAD_SCENE_ACTIVE:
+            ReturnBool(ctx, false);
+            return VISE_OK;
+        case N::STREAMING::IS_LOAD_SCENE_LOADED:
+        case N::STREAMING::LOAD_SCENE_START_SPHERE:
+            ReturnBool(ctx, true);
+            return VISE_OK;
+        case N::STREAMING::LOAD_SCENE_STOP:
+            ++m->loadSceneStops;
+            return VISE_OK;
+        case N::STREAMING::REQUEST_COLLISION_AT_COORD:
+            return VISE_OK;
+        case N::MISC::GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD:
+            ++m->groundProbes;
+            if (auto* gz = reinterpret_cast<float*>(static_cast<uintptr_t>(ctx->args[2]))) {
+                *gz = m->groundZResult;
+            }
+            if (auto* n = reinterpret_cast<vise::game::AlignedVec3*>(static_cast<uintptr_t>(ctx->args[3]))) {
+                n->x = 0.0f;
+                n->y = 0.0f;
+                n->z = 1.0f;
+            }
+            ReturnBool(ctx, true);
+            return VISE_OK;
+        default:
+            return VISE_ERR_NOT_FOUND;
+    }
+}
+
+vise_status_t VISE_CALL MockQueryCap(void*, vise_str_view_t name, int32_t* out) {
+    if (!out) return VISE_ERR_INVALID_ARG;
+    const std::string_view sv(name.data ? name.data : "", name.len);
+    *out = (sv == "natives") ? 1 : 0;
+    return VISE_OK;
+}
+
+vise_host_api_v1 MakeMockHost(MockWorld& world) {
+    vise_host_api_v1 host{};
+    host.size = sizeof(host);
+    host.abi_major = VISE_ABI_MAJOR;
+    host.abi_minor = VISE_ABI_MINOR;
+    host.ctx = &world;
+    host.invoke_native = &MockInvokeNative;
+    host.query_capability = &MockQueryCap;
+    return host;
+}
+
+vc::SandboxCommand Cmd(vc::SandboxCmd type) {
+    vc::SandboxCommand c{};
+    c.type = type;
+    return c;
+}
+
+void TestSandbox() {
+    const std::vector<vc::SandboxCommand> none;
+
+    // Wanted lock: capped and cleared every tick, cap restored once when switched off.
+    {
+        MockWorld world{};
+        const vise_host_api_v1 host = MakeMockHost(world);
+        vc::Sandbox sb;
+        vc::SandboxToggles t{};
+        t.lockWanted = true;
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        CHECK(world.maxWanted == 0 && world.clearWantedCalls == 2);
+        t.lockWanted = false;
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        CHECK(world.maxWanted == vise::game::Player::kMaxWantedLevel && world.clearWantedCalls == 2);
+        sb.Tick(&host, 0u, {}, { Cmd(vc::SandboxCmd::ClearWanted) }, 0.016f);
+        CHECK(world.clearWantedCalls == 3);
+        CHECK(sb.Snapshot().playerValid && Near3(sb.Snapshot().pos, 10.0f, 20.0f, 30.0f));
+    }
+
+    // Super jump: one impulse per jump (rising edge), then a cooldown.
+    {
+        MockWorld world{};
+        const vise_host_api_v1 host = MakeMockHost(world);
+        vc::Sandbox sb;
+        vc::SandboxToggles t{};
+        t.superJump = true;
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        CHECK(world.setVelocityCalls == 0);
+        world.velocity = { 2.0f, 30.0f, 3.0f };  // jump takes off
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        CHECK(world.setVelocityCalls == 1);
+        CHECK(Near(world.lastSetVelocity.z, 14.5f) && Near(world.lastSetVelocity.x, 2.7f) &&
+              Near(world.lastSetVelocity.y, 22.0f));
+        sb.Tick(&host, 0u, t, none, 0.016f);  // still rising: no second impulse
+        world.velocity = {};
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        world.velocity = { 0.0f, 0.0f, 3.0f };  // new jump inside the cooldown
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        CHECK(world.setVelocityCalls == 1);
+        world.velocity = {};
+        sb.Tick(&host, 0u, t, none, 1.0f);
+        world.velocity = { 0.0f, 0.0f, 3.0f };
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        CHECK(world.setVelocityCalls == 2);
+        world.inVehicle = true;  // never in a vehicle
+        world.velocity = {};
+        sb.Tick(&host, 0u, t, none, 1.0f);
+        world.velocity = { 0.0f, 0.0f, 3.0f };
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        CHECK(world.setVelocityCalls == 2);
+    }
+
+    // Vehicle spawn: unknown models are refused; a missing engine spawner fails soft.
+    {
+        MockWorld world{};
+        const vise_host_api_v1 host = MakeMockHost(world);
+        vc::Sandbox sb;
+        vc::SandboxCommand spawn = Cmd(vc::SandboxCmd::SpawnVehicle);
+        spawn.text = "  ";
+        sb.Tick(&host, 0u, {}, { spawn }, 0.016f);
+        CHECK(sb.Snapshot().status == "Type a vehicle model name first");
+        spawn.text = "nosuchcar";
+        sb.Tick(&host, 0u, {}, { spawn }, 0.016f);
+        CHECK(sb.Snapshot().status == "Unknown vehicle model: nosuchcar" && world.modelRequests == 0);
+
+        world.modelValid = world.modelVehicle = true;
+        sb.Tick(&host, 0u, {}, { spawn }, 0.016f);
+        CHECK(world.modelRequests == 1 && sb.Snapshot().busy);
+        sb.Tick(&host, 0u, {}, { spawn }, 0.2f);  // second request while pending is refused
+        CHECK(world.modelRequests == 1);
+        world.modelLoaded = true;
+        sb.Tick(&host, 0u, {}, none, 0.2f);
+        CHECK(sb.Snapshot().status == "Vehicle spawner unavailable in this game build");
+        CHECK(!sb.Snapshot().busy && world.modelReleases == 1);
+
+        world.modelLoaded = false;
+        sb.Tick(&host, 0u, {}, { spawn }, 0.016f);
+        for (int i = 0; i < 20; ++i) {
+            sb.Tick(&host, 0u, {}, none, 1.0f);
+        }
+        CHECK(sb.Snapshot().status == "Vehicle spawn timed out: nosuchcar" && world.modelReleases == 2);
+    }
+
+    // Vehicle-only commands need a vehicle; teleport streams in, then places on the target.
+    {
+        MockWorld world{};
+        const vise_host_api_v1 host = MakeMockHost(world);
+        vc::Sandbox sb;
+        sb.Tick(&host, 0u, {}, { Cmd(vc::SandboxCmd::RepairVehicle) }, 0.016f);
+        CHECK(sb.Snapshot().status == "Get in a vehicle first");
+
+        vc::SandboxCommand tp = Cmd(vc::SandboxCmd::TeleportTo);
+        tp.pos[0] = 1000.0f;
+        tp.pos[1] = -2000.0f;
+        tp.pos[2] = 55.0f;
+        sb.Tick(&host, 0u, {}, { tp }, 0.016f);
+        CHECK(world.frozen && sb.Snapshot().busy);
+        sb.Tick(&host, 0u, {}, none, 0.1f);
+        CHECK(!world.frozen && !world.focusActive && !sb.Snapshot().busy);
+        CHECK(Near(world.pedPos.x, 1000.0f) && Near(world.pedPos.y, -2000.0f) && Near(world.pedPos.z, 55.0f));
+        CHECK(world.groundProbes == 0);  // saved locations keep their exact height
+
+        world.playerValid = false;
+        sb.Tick(&host, 0u, {}, { tp }, 0.016f);
+        CHECK(sb.Snapshot().status == "Player not available yet" && !sb.Snapshot().playerValid);
+    }
+
+    // Paint matching prefers the requested slot, then falls back to the closest colour anywhere.
+    const std::vector<vc::rage::mem::PaintItem> paints = {
+        { 1u, vc::rage::mem::kSlotPaint1, 250, 0, 0 },
+        { 2u, vc::rage::mem::kSlotPaint1, 0, 0, 250 },
+        { 3u, vc::rage::mem::kSlotPaint2, 240, 10, 10 },
+    };
+    CHECK(vc::rage::mem::ClosestPaint(paints, 255, 0, 0, vc::rage::mem::kSlotPaint1) == 1u);
+    CHECK(vc::rage::mem::ClosestPaint(paints, 0, 0, 255, vc::rage::mem::kSlotPaint2) == 3u);
+    CHECK(vc::rage::mem::ClosestPaint(paints, 0, 0, 255, 0x12345678u) == 2u);
+    CHECK(vc::rage::mem::ClosestPaint({}, 0, 0, 0, vc::rage::mem::kSlotPaint1) == 0u);
+}
+
+void TestWaypointsPersistence() {
+    const std::filesystem::path dir = TempDir(L"vimenu_wp_tests");
+    const std::filesystem::path path = vc::GetWaypointsPath(dir);
+    CHECK(vc::LoadWaypoints(path).empty());
+
+    std::vector<vc::Waypoint> wps = {
+        { "Beach Front", 123.45f, -678.9f, 25.5f, 45.0f },
+        { "Downtown Roof", -500.0f, 900.25f, 180.0f, -135.0f },
+    };
+    CHECK(vc::SaveWaypoints(path, wps));
+    CHECK(!std::filesystem::exists(path.wstring() + L".tmp"));
+
+    const std::vector<vc::Waypoint> loaded = vc::LoadWaypoints(path);
+    CHECK(loaded.size() == 2);
+    if (loaded.size() == 2) {
+        CHECK(loaded[0].name == wps[0].name && Near(loaded[0].x, wps[0].x) && Near(loaded[0].heading, 45.0f));
+        CHECK(loaded[1].name == wps[1].name && Near(loaded[1].z, wps[1].z) && Near(loaded[1].heading, -135.0f));
+    }
+    std::filesystem::remove_all(dir);
+}
+
+void TestConfig() {
+    CHECK(vc::ParseKey(L"w") == 'W');
+    CHECK(vc::ParseKey(L"F2") == VK_F2);
+    CHECK(vc::ParseKey(L"f24") == VK_F24);
+    CHECK(vc::ParseKey(L"F25") == 0);
+    CHECK(vc::ParseKey(L"space") == VK_SPACE);
+    CHECK(vc::ParseKey(L"Alt") == VK_MENU);
+    CHECK(vc::ParseKey(L"Insert") == VK_INSERT);
+    CHECK(vc::ParseKey(L"+") == VK_OEM_PLUS && vc::ParseKey(L"Minus") == VK_OEM_MINUS);
+    CHECK(vc::ParseKey(L"[") == VK_OEM_4 && vc::ParseKey(L"RBracket") == VK_OEM_6);
+    CHECK(vc::ParseKey(L"0x41") == 'A');
+    CHECK(vc::ParseKey(L"bogus") == 0);
+    CHECK(vc::ParseKey(L"") == 0);
+
+    const std::filesystem::path dir = TempDir(L"vimenu_tests");
+    const vc::Config c = vc::LoadOrCreateConfig(dir);
+    const vc::Config d{};
+    CHECK(std::filesystem::exists(vc::GetIniPath(dir)) && vc::GetIniPath(dir).filename() == L"VImenu.ini");
+    CHECK(Near(c.menuScale, 1.20f) && Near(c.menuScale, d.menuScale));
+    // F4 alone on the keyboard; RB + X on the pad.
+    CHECK(c.controls.keyToggleMenu == VK_F4 && c.controls.padChordMod == 0x0200 && c.controls.padToggleMenu == 0x4000);
+
+    WritePrivateProfileStringW(L"hud", L"menu_scale", L"9.0", vc::GetIniPath(dir).c_str());
+    CHECK(Near(vc::LoadOrCreateConfig(dir).menuScale, 1.75f));
+
+    vc::ControlsConfig custom = c.controls;
+    custom.keyToggleMenu = VK_F6;
+    custom.padChordMod = 0x0100;     // LB
+    custom.padToggleMenu = 0x2000;   // B
+    CHECK(vc::SaveControls(dir, custom));
+    const vc::Config reloaded = vc::LoadOrCreateConfig(dir);
+    CHECK(reloaded.controls.keyToggleMenu == VK_F6 && reloaded.controls.padChordMod == 0x0100 &&
+          reloaded.controls.padToggleMenu == 0x2000);
+
+    // Friendly VK / XInput display names
+    CHECK(vc::FriendlyKeyName(VK_SPACE) == L"Space" &&
+          vc::FriendlyKeyName(VK_LCONTROL) == L"Left Ctrl" &&
+          vc::FriendlyKeyName(VK_LSHIFT) == L"LShift" &&
+          vc::FriendlyKeyName(VK_F2) == L"F2");
+    CHECK(vc::FriendlyPadName(0x0100) == L"LB" &&
+          vc::FriendlyPadName(0x8000) == L"Y" &&
+          vc::FriendlyPadName(0x0040) == L"LS");
+
+    std::filesystem::remove_all(dir);
+}
+
+void TestLauncherCli() {
+    using vcl::SkipArgs;
+    CHECK(SkipArgs(L"\"C:\\Tools\\VImenuLauncher.exe\" \"C:\\Games\\My Game\\game.exe\" -windowed \"+map x\"", 2) ==
+          L"-windowed \"+map x\"");
+    CHECK(SkipArgs(L"launcher.exe game.exe", 2).empty());
+    CHECK(SkipArgs(L"launcher.exe   game.exe\t  -a  -b ", 2) == L"-a  -b ");
+    CHECK(SkipArgs(L"launcher.exe \"a b\"c d", 2) == L"d");
+    CHECK(SkipArgs(L"launcher.exe", 2).empty());
+}
+
+void TestLauncherTargets() {
+    const std::filesystem::path dir = TempDir(L"vimenu_launcher_tests");
+    const std::filesystem::path ini = dir / L"VImenuLauncher.ini";
+
+    CHECK(vcl::LoadTargets(ini).empty());
+
+    std::vector<vcl::Target> list;
+    vcl::TouchTarget(list, L"C:\\Games\\Alpha\\alpha.exe");
+    vcl::TouchTarget(list, L"C:\\Games\\Beta\\beta.exe");
+    CHECK(list.size() == 2 && list[0].path == L"C:\\Games\\Beta\\beta.exe" && list[0].name == L"beta");
+    const std::wstring args = L"-windowed \"+map x\" ;not a comment";
+    vcl::TouchTarget(list, L"c:\\games\\alpha\\ALPHA.exe", &args);
+    CHECK(list.size() == 2 && list[0].path == L"C:\\Games\\Alpha\\alpha.exe" && list[0].args == args);
+    list.push_back({ L"Caf\u00e9 \u30b2\u30fc\u30e0", L"D:\\\u30b2\u30fc\u30e0\\caf\u00e9.exe", L"\"quoted whole\"" });
+
+    CHECK(vcl::SaveTargets(ini, list));
+    const std::vector<vcl::Target> loaded = vcl::LoadTargets(ini);
+    CHECK(loaded.size() == 3);
+    if (loaded.size() == 3) {
+        for (size_t i = 0; i < 3; ++i) {
+            CHECK(loaded[i].name == list[i].name && loaded[i].path == list[i].path && loaded[i].args == list[i].args);
+        }
+    }
+    list.erase(list.begin());
+    CHECK(vcl::SaveTargets(ini, list) && vcl::LoadTargets(ini).size() == 2);
+    CHECK(!std::filesystem::exists(ini.wstring() + L".tmp"));
+
+    WriteText(ini, "[launcher]\ncount=3\n[target0]\npath=C:\\a.exe\n[target1]\nname=x\n[target2]\npath=c:\\A.EXE\n");
+    const std::vector<vcl::Target> messy = vcl::LoadTargets(ini);
+    CHECK(messy.size() == 1 && messy[0].name == L"a");
+
+    CHECK(vcl::DisplayNameFor(L"C:\\nope\\Some Game.exe") == L"Some Game");
+
+    std::filesystem::remove_all(dir);
+}
+
+void TestProcessFilter() {
+    std::vector<vcl::ProcessInfo> all(8);
+    all[0].pid = 100; all[0].name = L"svchost.exe"; all[0].d3d12 = true; // system shell excluded even if d3d12
+    all[1].pid = 200; all[1].name = L"notepad.exe"; all[1].windowed = true; all[1].title = L"Untitled - Notepad";
+    all[2].pid = 300; all[2].name = L"Game.exe"; all[2].windowed = true; all[2].d3d12 = true; all[2].dxgi = true;
+    all[3].pid = 400; all[3].name = L"browser.exe"; all[3].windowed = true; all[3].dxgi = true; all[3].title = L"News";
+    all[4].pid = 4321; all[4].name = L"agent.exe";
+    all[5].pid = 500; all[5].name = L"explorer.exe"; all[5].windowed = true; all[5].title = L"Program Manager";
+    all[6].pid = 600; all[6].name = L"VImenuLauncher.exe"; all[6].windowed = true; all[6].d3d12 = true;
+    all[7].pid = 700; all[7].name = L"Alpha.exe"; all[7].windowed = true; all[7].d3d12 = true; all[7].dxgi = true;
+
+    CHECK(vcl::IsSystemShellProcess(L"EXPLORER.EXE"));
+    CHECK(vcl::IsSystemShellProcess(L"svchost.exe"));
+    CHECK(vcl::IsSystemShellProcess(L"VImenuLauncher.exe"));
+    CHECK(!vcl::IsSystemShellProcess(L"Game.exe"));
+
+    // Strict DX12 filter returns only 64-bit non-shell DX12 processes sorted alphabetically (Alpha.exe, Game.exe).
+    std::vector<size_t> r = vcl::FilterProcesses(all, L"", true);
+    CHECK(r.size() == 2 && r[0] == 7 && r[1] == 2);
+    CHECK(vcl::FindPreferredTarget(all) == 2 || vcl::FindPreferredTarget(all) == 7);
+
+    // Unfiltered returns all 8 with DX12 first, then DXGI, then windowed.
+    r = vcl::FilterProcesses(all, L"", false);
+    CHECK(r.size() == 8 && (r[0] == 7 || r[0] == 2));
+    CHECK(vcl::FilterProcesses(all, L"game", true) == std::vector<size_t>{ 2 });
+    CHECK(vcl::FilterProcesses(all, L"NOTEPAD", true).empty());
+    CHECK(vcl::FilterProcesses(all, L"432", false) == std::vector<size_t>{ 4 });
+    CHECK(vcl::FilterProcesses(all, L"432", true).empty());
+}
+
+void TestMenuNavTracker() {
+    vc::MenuNavTracker tr;
+
+    // Keyboard Down rising edge fires immediately, then waits for initial delay (0.32s) before repeating.
+    vc::MenuRawHardware hw{};
+    hw.keyDown = true;
+    vc::MenuInput m = tr.Update(hw, 0.016f);
+    CHECK(m.navY == 1 && m.adjustX == 0);
+
+    // Still held during initial delay: no repeat yet.
+    int firesDuringDelay = 0;
+    for (int i = 0; i < 15; ++i) { // 15 * 0.016 = 0.24s < 0.32s
+        firesDuringDelay += tr.Update(hw, 0.016f).navY;
+    }
+    CHECK(firesDuringDelay == 0);
+
+    // Continuing to hold past 0.32s triggers hold-to-repeat.
+    int repeatFires = 0;
+    for (int i = 0; i < 20; ++i) { // +0.32s more
+        repeatFires += tr.Update(hw, 0.016f).navY;
+    }
+    CHECK(repeatFires >= 2);
+
+    // Release resets state; next D-Pad Up press fires immediately on rising edge.
+    hw = {};
+    CHECK(tr.Update(hw, 0.016f).navY == 0);
+    hw.padButtons = 0x0001u; // XINPUT_GAMEPAD_DPAD_UP
+    CHECK(tr.Update(hw, 0.016f).navY == -1);
+
+    // D-Pad Right fires immediately and accelerates adjustAccel while held.
+    hw = {};
+    hw.padButtons = 0x0008u; // XINPUT_GAMEPAD_DPAD_RIGHT
+    m = tr.Update(hw, 0.016f);
+    CHECK(m.adjustX == 1 && Near(m.adjustAccel, 1.0f));
+    for (int i = 0; i < 30; ++i) {
+        m = tr.Update(hw, 0.016f);
+    }
+    CHECK(m.adjustAccel > 1.5f);
+
+    // Edge-triggered A / B / X / Y and Enter / Backspace / Delete fire once per press.
+    tr.Reset();
+    hw = {};
+    hw.keyEnter = true;
+    CHECK(tr.Update(hw, 0.016f).select);
+    CHECK(!tr.Update(hw, 0.016f).select);
+
+    hw = {};
+    hw.padButtons = 0x2000u; // B
+    CHECK(tr.Update(hw, 0.016f).back);
+    CHECK(!tr.Update(hw, 0.016f).back);
+
+    // RB + X is the menu toggle chord: X is not "reset", and RB does not switch tab on release.
+    tr.Reset();
+    hw = {};
+    hw.padButtons = 0x0200u; // RB
+    CHECK(tr.Update(hw, 0.016f).tab == 0);
+    hw.padButtons = 0x0200u | 0x4000u; // RB + X
+    m = tr.Update(hw, 0.016f);
+    CHECK(!m.resetOrDelete && !m.select && !m.back && m.tab == 0);
+    hw = {};
+    CHECK(tr.Update(hw, 0.016f).tab == 0);
+
+    // A bumper tapped alone switches tab on release; Q / E switch on press.
+    hw.padButtons = 0x0200u;
+    CHECK(tr.Update(hw, 0.016f).tab == 0);
+    hw = {};
+    CHECK(tr.Update(hw, 0.016f).tab == 1);
+    hw.padButtons = 0x0100u; // LB
+    CHECK(tr.Update(hw, 0.016f).tab == 0);
+    hw = {};
+    CHECK(tr.Update(hw, 0.016f).tab == -1);
+    hw.keyTabNext = true;
+    CHECK(tr.Update(hw, 0.016f).tab == 1);
+    CHECK(tr.Update(hw, 0.016f).tab == 0);
+    hw = {};
+    hw.keyTabPrev = true;
+    CHECK(tr.Update(hw, 0.016f, true).tab == 0); // typing a name: Q is a letter
+
+    // textInputActive blocks keyboard arrows/Enter but still allows controller D-Pad & A.
+    tr.Reset();
+    hw = {};
+    hw.keyDown = true;
+    hw.keyEnter = true;
+    m = tr.Update(hw, 0.016f, true);
+    CHECK(m.navY == 0 && !m.select);
+    hw.padButtons = 0x0002u | 0x1000u; // D-Pad Down + A
+    m = tr.Update(hw, 0.016f, true);
+    CHECK(m.navY == 1 && m.select);
+
+    // Buttons already held as the menu opens (B, Backspace, A, RB of the chord) do nothing until
+    // released: a held B must not close the menu the frame it opens.
+    tr.Reset();
+    tr.ignoreHeld = true;
+    hw = {};
+    hw.padButtons = 0x2000u | 0x1000u | 0x0200u | 0x4000u; // B + A + RB + X
+    hw.keyBack = true;
+    m = tr.Update(hw, 0.016f);
+    CHECK(!m.back && !m.select && !m.resetOrDelete && m.tab == 0);
+    m = tr.Update(hw, 0.016f);
+    CHECK(!m.back && !m.select && !m.resetOrDelete && m.tab == 0);
+    hw = {};
+    CHECK(tr.Update(hw, 0.016f).tab == 0); // releasing the chord's RB is not a tab switch
+    hw.padButtons = 0x2000u;
+    CHECK(tr.Update(hw, 0.016f).back);     // a fresh press works
+}
+
+void TestPadChordLatch() {
+    constexpr uint16_t kRB = 0x0200u, kX = 0x4000u, kA = 0x1000u;
+    vc::PadChordLatch l;
+    CHECK(l.Filter(kRB, kRB, kX) == kRB);                // RB alone passes through
+    CHECK(l.Filter(kRB | kA, kRB, kX) == (kRB | kA));    // other buttons with RB pass through
+    CHECK(l.Filter(kRB | kX, kRB, kX) == kRB);           // the toggling press is consumed...
+    CHECK(l.Filter(kRB | kX, kRB, kX) == kRB);           // ...until X is released
+    CHECK(l.Filter(kX, kRB, kX) == 0);                   // even if RB is let go first
+    CHECK(l.Filter(0, kRB, kX) == 0);
+    CHECK(l.Filter(kX, kRB, kX) == kX);                  // X alone reaches the game
+    CHECK(l.Filter(kX | kRB, kRB, kX) == (kX | kRB));    // X held before RB is not a toggle
+    CHECK(l.Filter(0, kRB, kX) == 0);
+}
+
+void TestKeyNames() {
+    const uint32_t keys[] = { 'A', 'Z', '0', VK_F1, VK_F12, VK_F24, VK_SPACE, VK_INSERT, VK_OEM_PLUS, VK_OEM_MINUS,
+                              VK_OEM_4, VK_OEM_6, VK_UP, VK_TAB, VK_SHIFT, VK_CONTROL, VK_MENU, VK_OEM_COMMA, VK_NUMPAD5 };
+    for (const uint32_t vk : keys) {
+        CHECK(vc::ParseKey(vc::KeyName(vk)) == vk);
+    }
+    CHECK(vc::KeyName(VK_F2) == L"F2" && vc::KeyName(VK_INSERT) == L"Insert" && vc::KeyName(VK_CONTROL) == L"Ctrl");
+}
+
+} // namespace
+
+// ------------------------------------------------------------------ Sandbox feature additions
+
+void TestSandboxAdditions() {
+    const std::vector<vc::SandboxCommand> none;
+
+    // Defaults.
+    {
+        const vc::SandboxToggles d{};
+        CHECK(d.spawnInside && d.despawnPrevious);
+        CHECK(!d.noRagdoll && !d.noclip && !d.hornBoost && !d.explosiveAmmo);
+        CHECK(Near(d.timeScale, 1.0f) && Near(d.trafficDensity, 1.0f) && Near(d.pedDensity, 1.0f));
+    }
+
+    // Clamped ranges: 0.1x - 1.0x time scale (the engine caps it at 1x), 0x - 2x densities, NaN falls back to 1x.
+    {
+        vc::SandboxToggles t{};
+        t.timeScale = 5.0f;
+        t.trafficDensity = 9.0f;
+        t.pedDensity = -3.0f;
+        vc::ClampToggles(t);
+        CHECK(Near(t.timeScale, 1.0f) && Near(t.trafficDensity, 2.0f) && Near(t.pedDensity, 0.0f));
+        t.timeScale = 0.0f;
+        vc::ClampToggles(t);
+        CHECK(Near(t.timeScale, 0.1f));
+        t.timeScale = std::nanf("");
+        t.trafficDensity = std::nanf("");
+        vc::ClampToggles(t);
+        CHECK(Near(t.timeScale, 1.0f) && Near(t.trafficDensity, 1.0f));
+        CHECK(Near(vc::kTimeScaleMin, 0.1f) && Near(vc::kTimeScaleMax, 1.0f) && Near(vc::kDensityMin, 0.0f) &&
+              Near(vc::kDensityMax, 2.0f));
+    }
+
+    // Time scale: forced into range while on, reset to 1x once when off.
+    {
+        MockWorld world{};
+        const vise_host_api_v1 host = MakeMockHost(world);
+        vc::Sandbox sb;
+        vc::SandboxToggles t{};
+        t.timeScale = 7.0f;  // out of range: clamped to 1x by the sandbox itself, so nothing is sent
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        CHECK(Near(world.timeScale, 1.0f));
+        t.timeScale = 0.25f;
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        CHECK(Near(world.timeScale, 0.25f));
+        t.timeScale = 1.0f;
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        CHECK(Near(world.timeScale, 1.0f));
+    }
+
+    // Densities: re-sent every tick while off-default; the vehicle cap rises above 1x and is restored.
+    {
+        MockWorld world{};
+        const vise_host_api_v1 host = MakeMockHost(world);
+        vc::Sandbox sb;
+        vc::SandboxToggles t{};
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        CHECK(world.vehDensityCalls == 0 && world.pedDensity < 0.0f);
+        t.trafficDensity = 2.0f;
+        t.pedDensity = 2.0f;
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        CHECK(world.vehDensityCalls == 2 && Near(world.vehDensity, 2.0f) && Near(world.vehDensityCap, 2.0f));
+        CHECK(Near(world.pedDensity, 2.0f) && Near(world.scenarioDensity, 1.0f));  // scenario can only thin
+        t.pedDensity = 0.5f;
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        CHECK(Near(world.pedDensity, 0.5f) && Near(world.scenarioDensity, 0.5f));
+        t.trafficDensity = 1.0f;
+        t.pedDensity = 1.0f;
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        CHECK(world.vehDensityCalls == 3 && Near(world.vehDensityCap, 1.0f));
+    }
+
+    // No ragdoll / seatbelt: applied while on, defaults restored when switched off.
+    {
+        MockWorld world{};
+        const vise_host_api_v1 host = MakeMockHost(world);
+        vc::Sandbox sb;
+        vc::SandboxToggles t{};
+        t.noRagdoll = true;
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        CHECK(!world.canRagdoll && !world.windscreenFlag);
+        t.noRagdoll = false;
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        CHECK(world.canRagdoll && world.windscreenFlag);
+
+        // Switching character hands the toggle to the new ped and restores the old one.
+        t.noRagdoll = true;
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        world.otherPed = world.pedHandle;
+        world.otherCanRagdoll = world.canRagdoll;
+        world.pedHandle = { 0xEEE555ULL, 0xFFF666ULL };
+        world.canRagdoll = true;
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        CHECK(world.otherCanRagdoll && !world.canRagdoll);
+    }
+
+    // Noclip: the entity is frozen without collision and moves along the camera; released when off.
+    {
+        MockWorld world{};
+        const vise_host_api_v1 host = MakeMockHost(world);
+        vc::Sandbox sb;
+        vc::SandboxToggles t{};
+        t.noclip = true;
+        vc::NoclipInput in{};
+        in.forward = 1.0f;
+        sb.SetNoclipInput(in);
+        sb.Tick(&host, 0u, t, none, 0.1f);
+        CHECK(world.frozen && !world.collision);
+        CHECK(Near(world.pedPos.x, 10.0f) && Near(world.pedPos.y, 20.0f + vc::kNoclipSpeed * 0.1f) &&
+              Near(world.pedPos.z, 30.0f));
+        in.boost = true;
+        sb.SetNoclipInput(in);
+        const float y = world.pedPos.y;
+        sb.Tick(&host, 0u, t, none, 0.1f);
+        CHECK(Near(world.pedPos.y - y, vc::kNoclipSpeed * vc::kNoclipBoostFactor * 0.1f));
+        // A short teleport while flying must not unfreeze the noclip entity.
+        vc::SandboxCommand tp = Cmd(vc::SandboxCmd::TeleportTo);
+        tp.pos[0] = world.pedPos.x + 3.0f;
+        tp.pos[1] = world.pedPos.y;
+        tp.pos[2] = world.pedPos.z;
+        sb.Tick(&host, 0u, t, { tp }, 0.1f);
+        CHECK(world.frozen && !world.collision);
+        t.noclip = false;
+        sb.Tick(&host, 0u, t, none, 0.1f);
+        CHECK(!world.frozen && world.collision);
+    }
+
+    // Noclip step math.
+    {
+        const vise::Vec3 o{ 0.0f, 0.0f, 0.0f };
+        const vise::Vec3 north{ 0.0f, 1.0f, 0.0f };
+        const vc::NoclipInput fwd{ 1.0f, 0.0f, 0.0f, false };
+        CHECK(Near(vc::NoclipStep(o, north, fwd, 0.1f).y, 0.9f));
+        CHECK(Near(vc::NoclipStep(o, north, { 0.0f, 1.0f, 0.0f, false }, 0.1f).x, 0.9f));  // right of north
+        CHECK(Near(vc::NoclipStep(o, north, { 0.0f, 0.0f, 1.0f, false }, 0.1f).z, 0.9f));
+        CHECK(Near(vc::NoclipStep(o, north, { 5.0f, 0.0f, 0.0f, false }, 0.1f).y, 0.9f));  // input clamped
+        CHECK(Near(vc::NoclipStep(o, { 0.0f, 0.0f, 0.0f }, fwd, 0.1f).y, 0.9f));           // degenerate camera
+        const vise::Vec3 pitched = vc::NoclipStep(o, { 0.0f, 0.6f, 0.8f }, fwd, 0.1f);     // pitch up climbs
+        CHECK(pitched.z > 0.5f && pitched.y > 0.4f);
+        const vise::Vec3 bad{ std::nanf(""), 0.0f, 0.0f };
+        CHECK(!std::isfinite(vc::NoclipStep(bad, north, fwd, 0.1f).x));  // untouched, never "repaired"
+    }
+
+    // Horn boost: only while the horn is held in a vehicle.
+    {
+        MockWorld world{};
+        world.inVehicle = true;
+        const vise_host_api_v1 host = MakeMockHost(world);
+        vc::Sandbox sb;
+        vc::SandboxToggles t{};
+        t.hornBoost = true;
+        sb.Tick(&host, 0u, t, none, 0.1f);
+        CHECK(world.setVelocityCalls == 0);
+        world.hornPressed = true;
+        sb.Tick(&host, 0u, t, none, 0.1f);
+        CHECK(world.setVelocityCalls == 1 && Near(world.lastSetVelocity.y, 4.5f));
+        t.hornBoost = false;
+        sb.Tick(&host, 0u, t, none, 0.1f);
+        CHECK(world.setVelocityCalls == 1);
+    }
+
+    // Explosive ammo is a persistent flag sent on change only.
+    {
+        MockWorld world{};
+        const vise_host_api_v1 host = MakeMockHost(world);
+        vc::Sandbox sb;
+        vc::SandboxToggles t{};
+        t.explosiveAmmo = true;
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        CHECK(world.explosiveAmmo);
+        t.explosiveAmmo = false;
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        CHECK(!world.explosiveAmmo);
+    }
+
+    // One-shot commands.
+    {
+        MockWorld world{};
+        const vise_host_api_v1 host = MakeMockHost(world);
+        vc::Sandbox sb;
+        sb.Tick(&host, 0u, {}, { Cmd(vc::SandboxCmd::CleanPlayer) }, 0.016f);
+        CHECK(world.bloodCalls == 1 && world.wetCalls == 1);
+        sb.Tick(&host, 0u, {}, { Cmd(vc::SandboxCmd::RemoveAllWeapons) }, 0.016f);
+        CHECK(world.removeWeaponsCalls == 1);
+        vc::SandboxCommand mode = Cmd(vc::SandboxCmd::SetTargetingMode);
+        mode.a = 2;
+        sb.Tick(&host, 0u, {}, { mode }, 0.016f);
+        CHECK(world.targetingMode == 2);
+        mode.a = 99;
+        sb.Tick(&host, 0u, {}, { mode }, 0.016f);
+        CHECK(world.targetingMode == 3);
+        sb.Tick(&host, 0u, {}, { Cmd(vc::SandboxCmd::ClearArea) }, 0.016f);
+        CHECK(world.clearAreaCalls == 1 && Near(world.clearAreaRadius, 100.0f));
+        CHECK(world.clearAreaFlags == 0x00000007FF7FDD37ULL);  // the whole 64-bit mask reaches the engine
+        CHECK(!world.vehClaimedBeforeClear);                    // on foot: nothing to protect
+        world.inVehicle = true;
+        sb.Tick(&host, 0u, {}, { Cmd(vc::SandboxCmd::ClearArea) }, 0.016f);
+        CHECK(world.clearAreaCalls == 2 && world.vehClaimedBeforeClear && !world.vehMissionGrab);
+        world.inVehicle = false;
+
+        sb.Tick(&host, 0u, {}, { Cmd(vc::SandboxCmd::FlipVehicle) }, 0.016f);
+        CHECK(world.flipCalls == 0 && sb.Snapshot().status == "Get in a vehicle first");
+        world.inVehicle = true;
+        sb.Tick(&host, 0u, {}, { Cmd(vc::SandboxCmd::FlipVehicle), Cmd(vc::SandboxCmd::BrakeVehicle) }, 0.016f);
+        CHECK(world.flipCalls == 1 && Near(world.lastForwardSpeed, 0.0f));
+        world.inVehicle = false;
+
+        // Nudges move the player 5 m forward (+Y in the mock) or up.
+        vc::SandboxCommand nudge = Cmd(vc::SandboxCmd::Nudge);
+        sb.Tick(&host, 0u, {}, { nudge }, 0.016f);
+        CHECK(Near(world.pedPos.y, 25.0f));
+        nudge.a = 1;
+        sb.Tick(&host, 0u, {}, { nudge }, 0.016f);
+        CHECK(Near(world.pedPos.z, 35.0f));
+
+        // Landmarks: out-of-range indices do nothing; a ground-snapped landmark probes the ground.
+        vc::SandboxCommand go = Cmd(vc::SandboxCmd::GoLandmark);
+        go.a = 9999;
+        sb.Tick(&host, 0u, {}, { go }, 0.016f);
+        CHECK(!sb.Snapshot().busy);
+        go.a = 0;
+        sb.Tick(&host, 0u, {}, { go }, 0.016f);
+        for (int i = 0; i < 4 && sb.Snapshot().busy; ++i) {
+            sb.Tick(&host, 0u, {}, none, 0.1f);
+        }
+        CHECK(!sb.Snapshot().busy && world.groundProbes >= 1);
+        CHECK(Near(world.pedPos.x, vc::kLandmarks[0].x, 0.01f) && Near(world.pedPos.y, vc::kLandmarks[0].y, 0.01f));
+        CHECK(Near(world.pedPos.z, world.groundZResult + 1.0f, 0.01f));
+    }
+}
+
+// ------------------------------------------------------------------ Curated tables
+
+void TestCatalogs() {
+    // Weapons: the 88 granted by "Grant All", each named, no duplicates, sane ammo.
+    CHECK(std::size(vc::kWeaponCatalog) == 88);
+    for (size_t i = 0; i < std::size(vc::kWeaponCatalog); ++i) {
+        const vc::WeaponEntry& w = vc::kWeaponCatalog[i];
+        CHECK(w.name != nullptr && w.name[0] != '\0' && w.key != 0u && w.ammo >= 1u);
+        for (size_t j = i + 1; j < std::size(vc::kWeaponCatalog); ++j) {
+            CHECK(vc::kWeaponCatalog[j].key != w.key);
+        }
+    }
+
+    // Vehicles: the six requested categories, each with spawnable model names.
+    const char* const expected[] = { "Super", "Sports", "Muscle", "Bikes", "Helicopters", "Boats" };
+    CHECK(std::size(vc::kVehicleCategories) == std::size(expected));
+    for (size_t c = 0; c < std::size(vc::kVehicleCategories) && c < std::size(expected); ++c) {
+        const vc::VehicleCategory& cat = vc::kVehicleCategories[c];
+        CHECK(std::string_view(cat.name) == expected[c] && cat.count > 0);
+        for (size_t i = 0; i < cat.count; ++i) {
+            const std::string_view model = cat.items[i].model;
+            CHECK(!model.empty() && model.find(' ') == std::string_view::npos);
+            CHECK(cat.items[i].display[0] != '\0');
+        }
+    }
+
+    // Landmarks: at least a dozen, named, finite and inside the playable map.
+    CHECK(std::size(vc::kLandmarks) >= 12);
+    for (const vc::Landmark& l : vc::kLandmarks) {
+        CHECK(l.name[0] != '\0' && std::isfinite(l.x) && std::isfinite(l.y) && std::isfinite(l.z));
+        CHECK(l.x > -10156.0f && l.x < 4712.0f && l.y > -8574.0f && l.y < 10742.0f);
+    }
+    CHECK(std::size(vc::kTargetingModes) == 4);
+}
+
+// ------------------------------------------------------------------ Free-fly input
+
+void TestFlyInput() {
+    // F6 latch: fires once per press, only while allowed; a key held across a menu close stays quiet.
+    {
+        vc::EdgeHotkey f6;
+        CHECK(f6.Update(true, true));    // press with the menu closed
+        CHECK(!f6.Update(true, true));   // held
+        CHECK(!f6.Update(false, true));  // released
+        CHECK(f6.Update(true, true));    // pressed again
+        CHECK(!f6.Update(false, true));
+        CHECK(!f6.Update(true, false));  // pressed while the menu is open
+        CHECK(!f6.Update(true, true));   // menu closes with the key still held
+        CHECK(!f6.Update(false, true));
+        CHECK(f6.Update(true, true));
+    }
+
+    // Keyboard and pad mapping.
+    {
+        vc::FlyHardware hw{};
+        CHECK(Near(vc::MapFlyInput(hw).forward, 0.0f) && !vc::MapFlyInput(hw).boost);
+        hw.w = true;
+        hw.d = true;
+        hw.space = true;
+        vc::FlyInput in = vc::MapFlyInput(hw);
+        CHECK(Near(in.forward, 1.0f) && Near(in.right, 1.0f) && Near(in.up, 1.0f));
+        hw.s = true;  // W + S cancel
+        hw.shift = true;
+        hw.ctrl = true;
+        in = vc::MapFlyInput(hw);
+        CHECK(Near(in.forward, 0.0f) && Near(in.up, 0.0f) && in.boost);
+
+        vc::FlyHardware pad{};
+        pad.stickY = 32767;
+        pad.stickX = -32768;
+        pad.rightTrigger = 255;
+        pad.padButtons = 0x0040u;  // left stick click
+        in = vc::MapFlyInput(pad);
+        CHECK(Near(in.forward, 1.0f) && Near(in.right, -1.0f) && Near(in.up, 1.0f) && in.boost);
+        pad = {};
+        pad.stickX = 5000;  // inside the dead zone
+        pad.leftTrigger = 20;
+        in = vc::MapFlyInput(pad);
+        CHECK(Near(in.right, 0.0f) && Near(in.up, 0.0f));
+        pad.leftTrigger = 255;
+        CHECK(Near(vc::MapFlyInput(pad).up, -1.0f));
+    }
+}
+
+int main() {
+    TestLauncherCli();
+    TestLauncherTargets();
+    TestProcessFilter();
+    TestKeyNames();
+    TestMenuNavTracker();
+    TestPadChordLatch();
+    TestPeHeaderInspector();
+    TestPdataStubExtractor();
+    TestScriptTickSchedulerAndPin();
+    TestFaultGuard();
+    TestInlineHookChaining();
+    TestSandbox();
+    TestSandboxAdditions();
+    TestCatalogs();
+    TestFlyInput();
+    TestWaypointsPersistence();
+    TestConfig();
+    std::printf("%d/%d checks passed\n", g_checks - g_failures, g_checks);
+    return g_failures;
+}

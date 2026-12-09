@@ -1,0 +1,80 @@
+name: build
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: write  # gh release create on v* tags
+  id-token: write
+  attestations: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake -B build -A x64
+
+      - name: Build (Release x64, /W4 /permissive-, warnings are errors)
+        run: cmake --build build --config Release --parallel
+
+      - name: Self-tests
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $version = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "${{ github.sha }}".Substring(0, 8) }
+          # The test host (VImenuTestHost.exe) is deliberately not packaged.
+          $stage = "dist/VImenu"
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          Copy-Item build/Release/VImenu.asi, build/Release/VImenuLauncher.exe, README.md, LICENSE $stage
+          $zip = "dist/VImenu-$version.zip"
+          Compress-Archive -Path "$stage/*" -DestinationPath $zip
+          # Standalone assets next to the zip (identical to the files inside it).
+          Copy-Item build/Release/VImenu.asi, build/Release/VImenuLauncher.exe dist
+          # sha256sum format
+          Get-ChildItem $zip, dist/VImenu.asi, dist/VImenuLauncher.exe | ForEach-Object {
+            "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
+          } | Set-Content -Encoding ascii dist/SHA256SUMS.txt
+          Get-Content dist/SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VImenu-${{ github.sha }}
+          path: |
+            dist/*.zip
+            dist/VImenu.asi
+            dist/VImenuLauncher.exe
+            dist/SHA256SUMS.txt
+
+      - name: Attest build provenance
+        if: github.event.repository.private == false
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/*.zip
+            dist/VImenuLauncher.exe
+            dist/VImenu.asi
+
+      - name: Publish release
+        if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          # Idempotent: skip when a release for this tag already exists (e.g. published manually).
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Release $tag already exists; skipping creation."
+            exit 0
+          }
+          gh release create $tag (Get-ChildItem dist/*.zip).FullName `
+            dist/VImenu.asi dist/VImenuLauncher.exe dist/SHA256SUMS.txt `
+            --title "VImenu $tag" --generate-notes

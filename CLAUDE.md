@@ -1,0 +1,22 @@
+# VImenu — Project Rules
+
+## Build & Verification (Run Before Finishing Any Task)
+- Configure & build Release x64: `cmake -B build -A x64 && cmake --build build --config Release`
+- Run unit tests: `ctest --test-dir build -C Release --output-on-failure`
+- Compiler flags: `/W4 /WX` (zero warnings allowed).
+- Binary & source cleanliness: zero occurrences of proprietary game/emulator names, personal user paths, or copyrighted assets in source files, comments, or compiled binaries (`VImenu.asi`, `VImenuLauncher.exe`).
+
+## Architecture & Scope
+- `VImenu` is an offline, single-player DirectX 12 sandbox & debug overlay forked from `ViceCam`.
+- Preserve the chain-safe `scrThread_interp` inline hook (`inline_hook.cpp`, `rage_runtime.cpp`) so `VImenu.asi` coexists with external `VISE` and `ViceCam.asi` without load-order collisions.
+- Preserve `ResetForDeviceLost` (`dxgi_hook.cpp`) to cleanly release D3D12/DXGI `ComPtr`s and recapture the Direct command queue on `DXGI_ERROR_DEVICE_REMOVED` (`0x887A0005`).
+- All features are strictly local/single-player (no networking, no multiplayer hooks).
+
+## UI & Feature Structure
+- Hotkey: `F4` (or `RB + X` / `R1 + Square` on XInput) toggles the overlay; support both mouse and keyboard/XInput navigation.
+- Organize into 5 tabs:
+  1. **Player:** Invincibility toggle, clear/lock wanted level, super jump, sprint multiplier, heal & refill armor.
+  2. **Vehicle:** Spawn vehicle by model name, repair/wash, vehicle invincibility, torque/speed multiplier, primary/secondary color presets.
+  3. **Weapons:** Grant all weapons, infinite ammo / no reload toggles.
+  4. **World:** Weather selector, time-of-day slider + freeze clock toggle.
+  5. **Teleport:** Teleport to active waypoint + saved coordinates persisted to `VImenuWaypoints.ini`.
