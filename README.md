@@ -1,6 +1,6 @@
-# VImenu
+# VImenu — Retro-Synthwave DirectX 12 Mod Menu & Trainer
 
-**VImenu** is a lightweight, standalone retro-synthwave DirectX 12 sandbox and debug overlay (`VImenu.asi`) paired with a standalone process injector and config manager (`VImenuLauncher.exe`), featuring real-time player, vehicle, weapon, world, teleport, and live hotkey/theme customization tools. Designed strictly for offline, single-player use, it works seamlessly with mouse, keyboard, and XInput controllers.
+**VImenu** is a lightweight, standalone **DirectX 12 mod menu and single-player sandbox trainer** (`VImenu.asi`) bundled with a custom **DLL injector and process launcher** (`VImenuLauncher.exe`). Built for offline single-player experimentation, it features a responsive retro-synthwave ImGui overlay with instant player cheats, vehicle spawning & anti-gravity, weapon loadouts, weather/time controls, teleportation, and live in-game hotkey and RGB theme customization—supporting keyboard, mouse, and XInput controllers out of the box.
 
 ### In-Game Overlay (`VImenu.asi`)
 ![VImenu In-Game Overlay](docs/images/overlay.png)
