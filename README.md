@@ -1,16 +1,17 @@
 # VImenu
 
-An offline, single-player DirectX 12 sandbox and debug overlay, loaded as an `.asi` (or injected with the bundled launcher). It is a retro-synthwave vertical trainer menu: five categories you drill into, with quick God Mode / Never Wanted / Super Jump toggles on the main page. Mouse, keyboard and XInput controllers all work.
+An offline, single-player DirectX 12 sandbox and debug overlay, loaded as an `.asi` (or injected with the bundled launcher). It is a retro-synthwave vertical trainer menu: six categories you drill into, with quick God Mode / Never Wanted / Super Jump toggles on the main page. Mouse, keyboard and XInput controllers all work.
 
 ## Features
 
 | Category | What it does |
 |---|---|
-| **Player Options** | God mode, clear / lock wanted level, super jump, sprint speed (1×–4×), no ragdoll / seatbelt, noclip / free-fly (`F6` with the menu closed: WASD or left stick, `Space` / `RT` up, `Shift` / `LT` down, `Ctrl` / `L3` boost), clean player (blood and wetness), heal + refill armour |
-| **Vehicle Spawner** | Spawn by model name or from a curated browser (Super, Sports, Muscle, Bikes, Helicopters, Boats), spawn-inside and despawn-previous toggles, repair, wash, flip upright, instant brake, vehicle god mode, horn boost, engine power (1×–10×), eight colour presets |
-| **Weapon Loadout** | Grant all weapons, remove all weapons, give a single weapon from the 88-weapon list, targeting mode (Assisted Full / Partial, Free Aim Assisted, Free Aim), infinite ammo, no reload, explosive ammo |
-| **World & Time** | Weather, time of day, freeze clock, time scale / slow motion (0.1×–1.0×), traffic and pedestrian density (0×–2×), clear area (100 m) |
+| **Player** | God mode, clear / lock wanted level, super jump, sprint speed (1×–4×), no ragdoll / seatbelt, noclip / free-fly (`F6` by default with the menu closed: WASD or left stick, `Space` / `RT` up, `Shift` / `LT` down, `Ctrl` / `L3` boost), clean player (blood and wetness), heal + refill armour |
+| **Vehicle** | Spawn by model name or from a curated browser (Super, Sports, Muscle, Bikes, Helicopters, Boats), spawn-inside (retries until you are seated) and despawn-previous toggles, repair, wash, flip upright, instant brake (a toggle that holds the vehicle at a standstill while you drive), vehicle god mode, engine power (1×–10×), eight colour presets |
+| **Weapon** | Remove all weapons (and switch to unarmed), give a single weapon from the 88-weapon list, targeting mode (Assisted Full / Partial, Free Aim Assisted, Free Aim), infinite ammo, no reload, explosive ammo |
+| **World** | Weather, time of day, freeze clock, time scale / slow motion (0.1×–1.0×), traffic and pedestrian density (0×–2×), clear area (100 m) |
 | **Teleport Manager** | Teleport to the map waypoint or one of 13 built-in landmarks (ground-snapped), nudge forward / up 5 m, save, name, delete and teleport to locations stored in `VImenuWaypoints.ini` |
+| **Settings** | Live "Press a key..." rebinding for the menu and noclip keys, controller combo (`RB + X`, `LB + DPAD DOWN`, `RB + DPAD RIGHT`, disabled), theme presets and RGB accent colours, overlay scale / opacity / rows / position / offsets, banner and footer toggles, startup defaults (open on inject, God Mode, spawn inside, despawn previous), noclip speed and sprint cap. Save, reload and reset to defaults, all stored in `VImenu.ini` |
 
 Long pages scroll with the selection. The menu is mouse, keyboard and controller driven.
 
@@ -24,24 +25,24 @@ VImenu is for offline, single-player use only. It has no networking or multiplay
 
 | Action | Keyboard / mouse | Controller |
 |---|---|---|
-| Open / close the menu | `F4` | `RB + X` (`R1 + Square`) |
+| Open / close the menu | `F8` (ignored while `Alt` is held, so `Alt+F4` always works) | `RB + X` (`R1 + Square`) |
 | Toggle noclip (menu closed) | `F6` | n/a |
 | Move selection | `Up` / `Down`, mouse hover | D-Pad Up / Down |
 | Open a category / run / toggle | `Enter`, left click | `A` |
 | Adjust value | `Left` / `Right`, mouse wheel | D-Pad Left / Right |
-| Next / previous category (inside one) | `E` / `Q` | `RB` / `LB` |
+| Next / previous category (inside one) | `E` / `Q`, or `Left` / `Right` / `Numpad 4` / `Numpad 6` on a toggle or action row | `RB` / `LB` |
 | Reset value / delete location | `Delete` | `X` |
-| Back to the main menu, then close | `Backspace`, right click | `B` |
+| Back to the main menu, then close | `Backspace`, `Numpad 0`, right click | `B` |
 
-The menu toggle key and the pad chord can be rebound in the launcher (click the **SETTINGS** card) or in `VImenu.ini`.
+`Esc` is never taken by the menu; it always opens the game's pause menu. The toggle key, noclip key, controller combo, theme, layout and startup defaults can be changed live in the in-game **Settings** tab (saved to `VImenu.ini`), in the launcher, or by editing `VImenu.ini`.
 
 ## Install
 
 1. Put `VImenu.asi` next to `VImenuLauncher.exe`.
-2. Run `VImenuLauncher.exe`. With the game running, click **[ INJECT VImenu.asi ]** (click the TARGET card to switch between several DX12 games). Or click **[ LAUNCH GAME & INJECT ]** to pick the game exe once, then start it with VImenu loaded. **AUTO-INJECT ON STARTUP** injects into the next DX12 game that starts. Alternatively, load `VImenu.asi` with an ASI loader.
-3. Press `F4` in game.
+2. Run `VImenuLauncher.exe`. With the game running, pick it in the **Active Processes** list (click a row to select it, double-click to inject; **SHOW ALL PROCESSES** lists every accessible 64-bit process and **REFRESH** rescans) and click **[ INJECT VImenu.asi ]**. Or click **[ LAUNCH GAME & INJECT ]** to pick the game exe once, then start it with VImenu loaded. **AUTO-INJECT ON STARTUP** injects into the next DX12 game that starts. Alternatively, load `VImenu.asi` with an ASI loader.
+3. Press `F8` in game.
 
-`VImenu.ini` (menu scale and controls; hot-reloaded) and `VImenuWaypoints.ini` (saved locations) are created beside `VImenu.asi`.
+`VImenu.ini` (every Settings-tab option; hot-reloaded, and a fresh default file is written on first launch) and `VImenuWaypoints.ini` (saved locations) are created beside `VImenu.asi`.
 
 ## Compatibility
 

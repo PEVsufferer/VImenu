@@ -33,7 +33,7 @@ std::atomic<bool> g_shutdown{ false };
 std::atomic<uint32_t> g_fakePacket{ 0 };
 
 // Menu toggle: keyboard key, and the pad chord (held modifier + pressed button).
-std::atomic<uint32_t> g_hkMenuVk{ VK_F4 };
+std::atomic<uint32_t> g_hkMenuVk{ VK_F8 };
 std::atomic<uint16_t> g_padChordMod{ XINPUT_GAMEPAD_RIGHT_SHOULDER };
 std::atomic<uint16_t> g_padChordKey{ XINPUT_GAMEPAD_X };
 
@@ -321,10 +321,6 @@ bool ReadPad(XINPUT_STATE& s, ULONGLONG now) {
 
 // ---------------------------------------------------------------- window
 
-bool IsHotkeyChord(uint32_t vk) {
-    return vk != 0 && vk == g_hkMenuVk.load();
-}
-
 bool IsUiInputMessage(UINT msg) {
     return (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) ||
            (msg >= WM_KEYFIRST && msg <= WM_KEYLAST);
@@ -347,7 +343,8 @@ LRESULT CALLBACK hkWndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         return CallOriginal(h, msg, w, l);
     }
     // Our hotkeys never reach the game. Key-ups always do (see below).
-    if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && IsHotkeyChord(static_cast<uint32_t>(w))) {
+    if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) &&
+        ToggleKeyActive(g_hkMenuVk.load(), static_cast<uint32_t>(w), RealKeyDown(VK_MENU))) {
         return 0;
     }
     const bool ui = g_uiOpen.load(std::memory_order_relaxed);
@@ -486,10 +483,10 @@ MenuInput PollMenu(float dt, bool textInputActive) {
     MenuRawHardware hw{};
     hw.keyUp = RealKeyDown(VK_UP);
     hw.keyDown = RealKeyDown(VK_DOWN);
-    hw.keyLeft = RealKeyDown(VK_LEFT);
-    hw.keyRight = RealKeyDown(VK_RIGHT);
+    hw.keyLeft = RealKeyDown(VK_LEFT) || RealKeyDown(VK_NUMPAD4);
+    hw.keyRight = RealKeyDown(VK_RIGHT) || RealKeyDown(VK_NUMPAD6);
     hw.keyEnter = RealKeyDown(VK_RETURN);
-    hw.keyBack = RealKeyDown(VK_BACK);
+    hw.keyBack = RealKeyDown(VK_BACK) || RealKeyDown(VK_NUMPAD0);
     hw.keyDelete = RealKeyDown(VK_DELETE);
     hw.keyTabPrev = RealKeyDown('Q');
     hw.keyTabNext = RealKeyDown('E');

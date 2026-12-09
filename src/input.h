@@ -10,6 +10,21 @@
 
 namespace vc {
 
+// Keys that mean "Back" in the menu. Esc is deliberately not one: it always belongs to the game's pause menu.
+inline bool IsBackVk(uint32_t vk) {
+    return vk == VK_BACK || vk == VK_NUMPAD0;
+}
+
+// Left/Right switches category only on rows that do not own the arrows (sliders, steppers, selectors).
+inline bool LeftRightCyclesTabs(bool numericRow, bool sliderRow) {
+    return !numericRow && !sliderRow;
+}
+
+// The menu toggle key only counts while Alt is up, so Alt+F4 (or Alt+<toggle key>) always reaches Windows.
+inline bool ToggleKeyActive(uint32_t vk, uint32_t pressedVk, bool altDown) {
+    return vk != 0 && vk == pressedVk && !altDown;
+}
+
 struct MenuInput {
     int navY = 0;           // -1 up, +1 down (with hold-to-repeat)
     int adjustX = 0;        // -1 left, +1 right (with hold-to-repeat)

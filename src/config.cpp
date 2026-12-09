@@ -1,6 +1,7 @@
 #include "config.h"
 
 #include <algorithm>
+#include <cstring>
 #include <cwchar>
 #include <cwctype>
 #include <fstream>
@@ -11,17 +12,40 @@ namespace vc {
 namespace {
 
 constexpr char kDefaultIni[] =
-    "; VImenu configuration. Edits are hot-reloaded while the game runs.\n"
+    "; VImenu configuration. Edits are hot-reloaded while the game runs; the in-game Settings tab writes it too.\n"
     "; Key names: A-Z, 0-9, F1-F24, Space, Shift, Ctrl, Alt, Tab, Insert, Plus, Minus,\n"
     ";            LBracket, RBracket, Up, Down, Left, Right, or hex (0x41).\n"
     "\n"
     "[hud]\n"
-    "menu_scale=1.20     ; 0.75 - 1.75\n"
+    "menu_scale=1.20     ; 0.80 - 1.50\n"
+    "opacity=94          ; background opacity %, 40 - 100\n"
+    "visible_rows=9      ; 7 - 15\n"
+    "position=0          ; 0 top-left, 1 top-right, 2 centre-left, 3 centre-right\n"
+    "offset_x=0\n"
+    "offset_y=0\n"
+    "show_banner=1\n"
+    "show_footer=1\n"
+    "\n"
+    "[theme]\n"
+    "preset=0            ; 0 Synthwave Neon, 1 Vice Sunset, 2 Midnight Cyan, 3 Monochrome Carbon, 4 Custom\n"
+    "primary=255,42,133\n"
+    "secondary=0,229,255\n"
     "\n"
     "[controls]\n"
-    "key_toggle_menu=F4\n"
+    "key_toggle_menu=0x77 ; F8 (Alt held = ignored, so Alt+F4 always works)\n"
+    "key_noclip=0x75      ; F6\n"
     "pad_chord_mod=0x0200   ; held button (RB / R1)\n"
-    "pad_toggle_menu=0x4000 ; pressed with it (X / Square)\n";
+    "pad_toggle_menu=0x4000 ; pressed with it (X / Square)\n"
+    "\n"
+    "[startup]\n"
+    "start_menu_open=0\n"
+    "god_mode=0\n"
+    "spawn_inside=1\n"
+    "despawn_previous=1\n"
+    "\n"
+    "[gameplay]\n"
+    "noclip_speed=1.00   ; 0.5 - 5.0\n"
+    "sprint_max=4.00     ; 1.5 - 4.0\n";
 
 void ReadFloat(const std::wstring& ini, const wchar_t* sec, const wchar_t* key, float& out, float lo, float hi) {
     const std::wstring s = ReadIniString(ini, sec, key);
@@ -58,6 +82,47 @@ void ReadPadCode(const std::wstring& ini, const wchar_t* sec, const wchar_t* key
     if (end != s.c_str() && v > 0 && v <= 0xFFFFu) {
         out = static_cast<uint32_t>(v);
     }
+}
+
+void ReadInt(const std::wstring& ini, const wchar_t* sec, const wchar_t* key, int& out, int lo, int hi) {
+    const std::wstring s = ReadIniString(ini, sec, key);
+    wchar_t* end = nullptr;
+    const long v = std::wcstol(s.c_str(), &end, 10);
+    if (!s.empty() && end != s.c_str()) {
+        out = std::clamp(static_cast<int>(std::clamp<long>(v, lo, hi)), lo, hi);
+    }
+}
+
+void ReadBool(const std::wstring& ini, const wchar_t* sec, const wchar_t* key, bool& out) {
+    const std::wstring s = ReadIniString(ini, sec, key);
+    if (s == L"1" || _wcsicmp(s.c_str(), L"true") == 0 || _wcsicmp(s.c_str(), L"on") == 0) {
+        out = true;
+    } else if (s == L"0" || _wcsicmp(s.c_str(), L"false") == 0 || _wcsicmp(s.c_str(), L"off") == 0) {
+        out = false;
+    }
+}
+
+// "r,g,b" with each channel 0-255; anything malformed keeps the current colour.
+void ReadRgb(const std::wstring& ini, const wchar_t* sec, const wchar_t* key, uint8_t (&out)[3]) {
+    const std::wstring s = ReadIniString(ini, sec, key);
+    const wchar_t* p = s.c_str();
+    uint8_t v[3]{};
+    for (int i = 0; i < 3; ++i) {
+        wchar_t* end = nullptr;
+        const long n = std::wcstol(p, &end, 10);
+        if (end == p || n < 0 || n > 255) {
+            return;
+        }
+        v[i] = static_cast<uint8_t>(n);
+        p = end;
+        if (i < 2) {
+            if (*p != L',') {
+                return;
+            }
+            ++p;
+        }
+    }
+    std::copy(std::begin(v), std::end(v), out);
 }
 
 struct NamedKey {
@@ -224,6 +289,31 @@ std::wstring FriendlyPadName(uint32_t code) {
     return hex;
 }
 
+int PadComboIndex(const ControlsConfig& c) {
+    for (size_t i = 0; i < std::size(kPadCombos); ++i) {
+        if (kPadCombos[i].mod == c.padChordMod && kPadCombos[i].key == c.padToggleMenu) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
+void ApplyPadCombo(ControlsConfig& c, int index) {
+    if (index >= 0 && index < static_cast<int>(std::size(kPadCombos))) {
+        c.padChordMod = kPadCombos[index].mod;
+        c.padToggleMenu = kPadCombos[index].key;
+    }
+}
+
+void ApplyThemePreset(ThemeConfig& t, int preset) {
+    t.preset = std::clamp(preset, 0, kThemeCustom);
+    if (t.preset != kThemeCustom) {  // Custom keeps whatever colours are there
+        std::copy(std::begin(kThemePresets[t.preset].primary), std::end(kThemePresets[t.preset].primary), t.primary);
+        std::copy(std::begin(kThemePresets[t.preset].secondary), std::end(kThemePresets[t.preset].secondary),
+                  t.secondary);
+    }
+}
+
 Config LoadOrCreateConfig(const std::filesystem::path& moduleDir) {
     const std::filesystem::path iniPath = GetIniPath(moduleDir);
     std::error_code ec;
@@ -234,28 +324,119 @@ Config LoadOrCreateConfig(const std::filesystem::path& moduleDir) {
     Config c{};
     const std::wstring ini = iniPath.wstring();
     ReadFloat(ini, L"hud", L"menu_scale", c.menuScale, 0.75f, 1.75f);
+    ReadInt(ini, L"hud", L"opacity", c.opacityPct, kOpacityMin, kOpacityMax);
+    ReadInt(ini, L"hud", L"visible_rows", c.visibleRows, kRowsMin, kRowsMax);
+    ReadInt(ini, L"hud", L"position", c.position, 0, 3);
+    ReadInt(ini, L"hud", L"offset_x", c.offsetX, -kOffsetMax, kOffsetMax);
+    ReadInt(ini, L"hud", L"offset_y", c.offsetY, -kOffsetMax, kOffsetMax);
+    ReadBool(ini, L"hud", L"show_banner", c.showBanner);
+    ReadBool(ini, L"hud", L"show_footer", c.showFooter);
+    ReadInt(ini, L"theme", L"preset", c.theme.preset, 0, kThemeCustom);
+    ReadRgb(ini, L"theme", L"primary", c.theme.primary);
+    ReadRgb(ini, L"theme", L"secondary", c.theme.secondary);
     ReadHexOrKey(ini, L"controls", L"key_toggle_menu", c.controls.keyToggleMenu);
+    ReadHexOrKey(ini, L"controls", L"key_noclip", c.controls.keyNoclip);
     ReadPadCode(ini, L"controls", L"pad_chord_mod", c.controls.padChordMod);
     ReadPadCode(ini, L"controls", L"pad_toggle_menu", c.controls.padToggleMenu);
+    ReadBool(ini, L"startup", L"start_menu_open", c.startOpen);
+    ReadBool(ini, L"startup", L"god_mode", c.startGodMode);
+    ReadBool(ini, L"startup", L"spawn_inside", c.spawnInside);
+    ReadBool(ini, L"startup", L"despawn_previous", c.despawnPrevious);
+    ReadFloat(ini, L"gameplay", L"noclip_speed", c.noclipSpeed, kNoclipSpeedLo, kNoclipSpeedHi);
+    ReadFloat(ini, L"gameplay", L"sprint_max", c.sprintMax, kSprintMaxLo, kSprintMaxHi);
     return c;
 }
 
-bool SaveControls(const std::filesystem::path& moduleDir, const ControlsConfig& ctrl) {
-    const std::filesystem::path iniPath = GetIniPath(moduleDir);
+namespace {
+
+void EnsureIni(const std::filesystem::path& iniPath) {
     std::error_code ec;
     if (!std::filesystem::exists(iniPath, ec)) {
         std::ofstream(iniPath, std::ios::binary) << kDefaultIni;
     }
-    const std::wstring ini = iniPath.wstring();
-    auto writeHex = [&](const wchar_t* key, uint32_t val, bool wide4) -> bool {
-        wchar_t buf[12]{};
-        swprintf_s(buf, wide4 ? L"0x%04X" : L"0x%02X", val);
-        return WritePrivateProfileStringW(L"controls", key, buf, ini.c_str()) != FALSE;
-    };
-    bool ok = writeHex(L"key_toggle_menu", ctrl.keyToggleMenu, false);
-    ok = writeHex(L"pad_chord_mod", ctrl.padChordMod, true) && ok;
-    ok = writeHex(L"pad_toggle_menu", ctrl.padToggleMenu, true) && ok;
+}
+
+bool WriteKey(const std::wstring& ini, const wchar_t* sec, const wchar_t* key, const std::wstring& value) {
+    return WritePrivateProfileStringW(sec, key, value.c_str(), ini.c_str()) != FALSE;
+}
+
+// "0x77 ; F8": the VK code plus a human-readable label (readers strip the comment).
+std::wstring KeyValue(uint32_t vk) {
+    wchar_t hex[12]{};
+    swprintf_s(hex, L"0x%02X", vk & 0xFFu);
+    return std::wstring(hex) + L" ; " + FriendlyKeyName(vk);
+}
+
+std::wstring PadValue(uint32_t code) {
+    wchar_t hex[12]{};
+    swprintf_s(hex, L"0x%04X", code & 0xFFFFu);
+    return std::wstring(hex) + L" ; " + FriendlyPadName(code);
+}
+
+std::wstring Num(const wchar_t* fmt, double v) {
+    wchar_t buf[24]{};
+    swprintf_s(buf, fmt, v);
+    return buf;
+}
+
+bool WriteControls(const std::wstring& ini, const ControlsConfig& c) {
+    bool ok = WriteKey(ini, L"controls", L"key_toggle_menu", KeyValue(c.keyToggleMenu));
+    ok = WriteKey(ini, L"controls", L"key_noclip", KeyValue(c.keyNoclip)) && ok;
+    ok = WriteKey(ini, L"controls", L"pad_chord_mod", PadValue(c.padChordMod)) && ok;
+    ok = WriteKey(ini, L"controls", L"pad_toggle_menu", PadValue(c.padToggleMenu)) && ok;
     return ok;
+}
+
+std::wstring Rgb(const uint8_t (&c)[3]) {
+    return std::to_wstring(c[0]) + L"," + std::to_wstring(c[1]) + L"," + std::to_wstring(c[2]);
+}
+
+} // namespace
+
+bool SaveControls(const std::filesystem::path& moduleDir, const ControlsConfig& ctrl) {
+    const std::filesystem::path iniPath = GetIniPath(moduleDir);
+    EnsureIni(iniPath);
+    return WriteControls(iniPath.wstring(), ctrl);
+}
+
+bool SaveConfig(const std::filesystem::path& moduleDir, const Config& c) {
+    const std::filesystem::path iniPath = GetIniPath(moduleDir);
+    EnsureIni(iniPath);
+    const std::wstring ini = iniPath.wstring();
+    auto b = [](bool v) { return std::wstring(v ? L"1" : L"0"); };
+    bool ok = WriteControls(ini, c.controls);
+    ok = WriteKey(ini, L"hud", L"menu_scale", Num(L"%.2f", c.menuScale)) && ok;
+    ok = WriteKey(ini, L"hud", L"opacity", std::to_wstring(c.opacityPct)) && ok;
+    ok = WriteKey(ini, L"hud", L"visible_rows", std::to_wstring(c.visibleRows)) && ok;
+    ok = WriteKey(ini, L"hud", L"position", std::to_wstring(c.position)) && ok;
+    ok = WriteKey(ini, L"hud", L"offset_x", std::to_wstring(c.offsetX)) && ok;
+    ok = WriteKey(ini, L"hud", L"offset_y", std::to_wstring(c.offsetY)) && ok;
+    ok = WriteKey(ini, L"hud", L"show_banner", b(c.showBanner)) && ok;
+    ok = WriteKey(ini, L"hud", L"show_footer", b(c.showFooter)) && ok;
+    ok = WriteKey(ini, L"theme", L"preset", std::to_wstring(c.theme.preset)) && ok;
+    ok = WriteKey(ini, L"theme", L"primary", Rgb(c.theme.primary)) && ok;
+    ok = WriteKey(ini, L"theme", L"secondary", Rgb(c.theme.secondary)) && ok;
+    ok = WriteKey(ini, L"startup", L"start_menu_open", b(c.startOpen)) && ok;
+    ok = WriteKey(ini, L"startup", L"god_mode", b(c.startGodMode)) && ok;
+    ok = WriteKey(ini, L"startup", L"spawn_inside", b(c.spawnInside)) && ok;
+    ok = WriteKey(ini, L"startup", L"despawn_previous", b(c.despawnPrevious)) && ok;
+    ok = WriteKey(ini, L"gameplay", L"noclip_speed", Num(L"%.2f", c.noclipSpeed)) && ok;
+    ok = WriteKey(ini, L"gameplay", L"sprint_max", Num(L"%.2f", c.sprintMax)) && ok;
+    return ok;
+}
+
+std::vector<std::pair<std::wstring, std::wstring>> SettingsSummary(const Config& c) {
+    auto widen = [](const char* n) { return std::wstring(n, n + std::strlen(n)); };
+    const int combo = PadComboIndex(c.controls);
+    const std::wstring pad = combo >= 0 ? widen(kPadCombos[combo].name)
+                                        : FriendlyPadName(c.controls.padChordMod) + L" + " +
+                                              FriendlyPadName(c.controls.padToggleMenu);
+    return {
+        { L"Toggle key:", FriendlyKeyName(c.controls.keyToggleMenu) },
+        { L"Noclip key:", FriendlyKeyName(c.controls.keyNoclip) },
+        { L"Controller:", pad },
+        { L"Theme:", widen(kThemePresets[std::clamp(c.theme.preset, 0, kThemeCustom)].name) },
+    };
 }
 
 } // namespace vc

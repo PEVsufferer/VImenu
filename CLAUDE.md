@@ -13,10 +13,11 @@
 - All features are strictly local/single-player (no networking, no multiplayer hooks).
 
 ## UI & Feature Structure
-- Hotkey: `F4` (or `RB + X` / `R1 + Square` on XInput) toggles the overlay; support both mouse and keyboard/XInput navigation.
-- Organize into 5 tabs:
+- Hotkey: `F8` (ignored while `Alt` is held; or `RB + X` / `R1 + Square` on XInput) toggles the overlay; support both mouse and keyboard/XInput navigation.
+- Organize into 6 tabs:
   1. **Player:** Invincibility toggle, clear/lock wanted level, super jump, sprint multiplier, heal & refill armor.
   2. **Vehicle:** Spawn vehicle by model name, repair/wash, vehicle invincibility, torque/speed multiplier, primary/secondary color presets.
-  3. **Weapons:** Grant all weapons, infinite ammo / no reload toggles.
+  3. **Weapons:** Remove all weapons, infinite ammo / no reload toggles.
   4. **World:** Weather selector, time-of-day slider + freeze clock toggle.
   5. **Teleport:** Teleport to active waypoint + saved coordinates persisted to `VImenuWaypoints.ini`.
+  6. **Settings:** Live key rebinding, controller combo, theme/layout, startup defaults; persisted to `VImenu.ini`.

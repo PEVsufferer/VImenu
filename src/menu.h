@@ -10,6 +10,8 @@ void ReleaseFonts();
 
 // Five-tab sandbox menu (Player, Vehicle, Weapons, World, Teleport). Polls keyboard and
 // XInput once per frame; sets *open = false when closed with B / Backspace / right-click.
-void Render(bool* open, const Config& config);
+void Render(bool* open, Config& config);
+// Where the Settings tab saves / reloads VImenu.ini.
+void SetModuleDir(const std::filesystem::path& dir);
 
 } // namespace vc::Menu

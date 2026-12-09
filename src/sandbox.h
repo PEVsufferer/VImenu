@@ -4,12 +4,12 @@
 // thread (or against a mock host in the unit tests). Super jump, vehicle spawning, weapon
 // grants and paint lookup follow letilav0/VISE (plugins/vise-menu, MIT License).
 
+#include "config.h"
 #include "rage/game_memory.h"
 #include "rage/vise_sdk.h"
 #include "sandbox_catalog.h"
 
 #include <cstdint>
-#include <deque>
 #include <string>
 #include <vector>
 
@@ -30,11 +30,13 @@ struct SandboxToggles {
     bool noclip = false;
     bool spawnInside = true;      // seat the player in a vehicle they spawn
     bool despawnPrevious = true;  // delete the previously spawned vehicle first
-    bool hornBoost = false;
+    bool instantBrake = false;    // holds the driven vehicle at 0 forward speed
     bool explosiveAmmo = false;
     float timeScale = 1.0f;       // kTimeScaleMin - kTimeScaleMax
     float trafficDensity = 1.0f;  // kDensityMin - kDensityMax
     float pedDensity = 1.0f;      // kDensityMin - kDensityMax
+    float sprintMax = 4.0f;       // upper bound of sprintMult (kSprintMaxLo - kSprintMaxHi)
+    float noclipSpeed = 1.0f;     // free-fly speed multiplier (kNoclipSpeedLo - kNoclipSpeedHi)
 };
 
 inline constexpr float kTimeScaleMin = 0.1f;
@@ -58,7 +60,8 @@ inline constexpr float kNoclipBoostFactor = 4.0f;
 
 // One free-fly step: forward follows the camera direction (pitch included), right stays level,
 // up is world Z. The result is always finite.
-vise::Vec3 NoclipStep(vise::Vec3 pos, vise::Vec3 camForward, const NoclipInput& in, float dt) noexcept;
+vise::Vec3 NoclipStep(vise::Vec3 pos, vise::Vec3 camForward, const NoclipInput& in, float dt,
+                      float speedMult = 1.0f) noexcept;
 
 enum class SandboxCmd : uint8_t {
     HealArmour,
@@ -67,14 +70,12 @@ enum class SandboxCmd : uint8_t {
     RepairVehicle,
     WashVehicle,
     PaintVehicle,
-    GiveAllWeapons,
     SetWeather,
     SetClock,
     TeleportToMapWaypoint,
     TeleportTo,
     CleanPlayer,       // blood, wetness
     FlipVehicle,
-    BrakeVehicle,
     RemoveAllWeapons,
     SetTargetingMode,  // a: 0..3
     GiveWeapon,        // a: index into kWeaponCatalog
@@ -101,7 +102,7 @@ struct SandboxSnapshot {
     bool playerValid = false;
     bool inVehicle = false;
     bool waypointActive = false;
-    bool busy = false;  // spawn, weapon grant or teleport still running
+    bool busy = false;  // spawn or teleport still running
     float pos[3]{};
     float headingDeg = 0.0f;
     int32_t clockHour = 12;
@@ -152,6 +153,10 @@ public:
 
     SandboxSnapshot Snapshot() const;
     void SetNoclipInput(const NoclipInput& in) noexcept { noclipIn_ = in; }
+    // Seats the player (driver) in `vehicle`, retrying until the game reports them inside, then deletes
+    // `previous` (if valid). Used after a spawn; public so the seating logic can be driven by tests.
+    void SeatPlayerIn(const vise_host_api_v1* host, vise::NativeHandle vehicle,
+                      vise::NativeHandle previous = {}) noexcept;
 
 private:
     struct PendingSpawn {
@@ -163,6 +168,15 @@ private:
         float elapsedSec = 0.0f;
         float pollSec = 0.0f;
         rage::mem::VehiclePoolSnapshot before;
+    };
+
+    // After a spawn: keeps seating the player until the game reports them in the new vehicle.
+    struct PendingSeat {
+        bool active = false;
+        vise::NativeHandle vehicle{};
+        vise::NativeHandle previous{};  // vehicle to delete once the player is safely out of it
+        float elapsedSec = 0.0f;
+        float retrySec = 0.0f;
     };
 
     struct PendingTeleport {
@@ -180,11 +194,14 @@ private:
     void Run(const vise_host_api_v1* host, uintptr_t imageBase, const SandboxCommand& cmd) noexcept;
     void StartSpawn(const vise_host_api_v1* host, const std::string& name) noexcept;
     void StepSpawn(const vise_host_api_v1* host, uintptr_t imageBase, float dt) noexcept;
-    void StepWeapons(const vise_host_api_v1* host, uintptr_t imageBase) noexcept;
+    void StepSeat(const vise_host_api_v1* host, float dt) noexcept;
+    void DeleteVehicle(const vise_host_api_v1* host, vise::NativeHandle veh) noexcept;
+    void RemoveAllWeapons(const vise_host_api_v1* host) noexcept;
     void Paint(const vise_host_api_v1* host, uintptr_t imageBase, int32_t preset) noexcept;
     void BeginTeleport(const vise_host_api_v1* host, vise::Vec3 pos, float headingRad, bool snapGround) noexcept;
     void StepTeleport(const vise_host_api_v1* host, float dt) noexcept;
     void FinishTeleport(const vise_host_api_v1* host) noexcept;
+    void ApplyGodStats(const vise_host_api_v1* host, bool on) noexcept;
     void ApplyWorldAndCombat(const vise_host_api_v1* host, const SandboxToggles& t, float dt) noexcept;
     void StepNoclip(const vise_host_api_v1* host, const SandboxToggles& t, float dt) noexcept;
     void ClearArea(const vise_host_api_v1* host) noexcept;
@@ -196,6 +213,7 @@ private:
     vise::NativeHandle poweredVehicle_{};
     float poweredMult_ = 1.0f;
     vise::NativeHandle shieldedVehicle_{};
+    vise::NativeHandle godPed_{};      // ped currently holding God Mode's infinite-stamina flag
     vise::NativeHandle ragdollPed_{};  // ped currently holding no-ragdoll / seatbelt
     NoclipInput noclipIn_{};
     vise::NativeHandle noclipTarget_{};
@@ -203,12 +221,13 @@ private:
     float appliedTimeScale_ = 1.0f;
     float prevVelZ_ = 0.0f;
     float jumpCooldownSec_ = 0.0f;
+    float jumpBoostSec_ = 0.0f;
+    bool prevJumping_ = false;
+    vise::NativeHandle movePed_{};     // ped currently holding the move-rate override
 
     PendingSpawn spawn_{};
     PendingTeleport teleport_{};
-    std::deque<uint32_t> weaponQueue_;
-    int weaponsGranted_ = 0;
-    int weaponsRefused_ = 0;
+    PendingSeat seat_{};
     std::vector<rage::mem::PaintItem> paintCache_;
 
     SandboxSnapshot snap_{};

@@ -5,9 +5,9 @@
 | File | Role |
 |---|---|
 | `dllmain.cpp` | Pins the module and starts the init thread |
-| `dxgi_hook.cpp` | DXGI/D3D12 hooks, the ImGui frame, the `F4` / pad-chord toggle, and `ResetForDeviceLost` |
+| `dxgi_hook.cpp` | DXGI/D3D12 hooks, the ImGui frame, the `F8` / pad-chord toggle, and `ResetForDeviceLost` |
 | `input.cpp` | Blocks game input while the menu is open; menu navigation (`MenuNavTracker`) |
-| `menu.cpp` | The ImGui vertical trainer menu (render thread): drawn banner, main page with five categories plus quick toggles, drill-down pages |
+| `menu.cpp` | The ImGui vertical trainer menu (render thread): drawn banner, main page with six categories plus quick toggles, drill-down pages |
 | `menu_bridge.cpp` | Mailbox between the render thread and the script thread; saved locations |
 | `sandbox.cpp` | All game-side logic, run on the script thread through VISE natives |
 | `rage/rage_runtime.cpp`, `rage/inline_hook.cpp` | Chain-safe `scrThread_interp` hook and native invoker |

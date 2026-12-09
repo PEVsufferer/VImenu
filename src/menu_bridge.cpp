@@ -45,6 +45,22 @@ void Initialize(const std::filesystem::path& moduleDir) {
     rage::Start(&OnScriptTick);
 }
 
+void ApplyLimits(const Config& config) {
+    std::lock_guard<std::mutex> lock(g_mailboxMutex);
+    g_toggles.sprintMax = config.sprintMax;
+    g_toggles.noclipSpeed = config.noclipSpeed;
+}
+
+void ApplyStartupDefaults(const Config& config) {
+    {
+        std::lock_guard<std::mutex> lock(g_mailboxMutex);
+        g_toggles.invincible = config.startGodMode;
+        g_toggles.spawnInside = config.spawnInside;
+        g_toggles.despawnPrevious = config.despawnPrevious;
+    }
+    ApplyLimits(config);
+}
+
 SandboxToggles GetToggles() {
     std::lock_guard<std::mutex> lock(g_mailboxMutex);
     return g_toggles;

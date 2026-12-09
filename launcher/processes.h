@@ -29,9 +29,16 @@ bool IsSystemShellProcess(std::wstring_view exeName);
 std::vector<ProcessInfo> SnapshotProcesses();
 
 // Indices into `all` matching `query` (case-insensitive substring of name, title or PID).
-// When dx12Only is true, strictly returns 64-bit non-shell DX12 processes.
+// Always 64-bit only. When dx12Only is true, additionally requires a DX12 non-shell process.
 // Sorted: DX12 first, then DXGI, then windowed, then by name/PID.
 std::vector<size_t> FilterProcesses(const std::vector<ProcessInfo>& all, std::wstring_view query, bool dx12Only);
+
+// Rows for the launcher's Active Processes list: 64-bit, non-shell; unless showAll, only DX12 or windowed apps.
+// Sorted like FilterProcesses.
+std::vector<size_t> ListProcesses(const std::vector<ProcessInfo>& all, bool showAll);
+
+// STATE column text: INJECTED, DX12, WINDOW or "-".
+std::wstring StateLabel(const ProcessInfo& p);
 
 // Returns the preferred injection target: first non-injected DX12 process (excluding shells),
 // else first DX12 process, or SIZE_MAX if none.

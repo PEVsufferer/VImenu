@@ -31,11 +31,28 @@ constexpr uint64_t kRemovePedAllWeapons = 0x85733301156C236FULL;
 // MISC::CLEAR_AREA flag mask covering every entity class (see letilav0/VISE, MIT License).
 constexpr uint64_t kClearAreaAllFlagsMask = 0x00000007FF7FDD37ULL;
 constexpr int32_t kFlagWillFlyThroughWindscreen = 32;
-constexpr float kHornBoostAccel = 45.0f;     // m/s^2 along the vehicle's forward vector
-constexpr float kHornBoostMaxSpeed = 70.0f;  // m/s
+constexpr float kSuperJumpBoostSec = 0.2f;  // how long the upward velocity is held
+constexpr float kSuperJumpVelZ = 14.5f;      // m/s
+constexpr float kSeatTimeoutSec = 2.0f;      // give up seating the player after this long
+constexpr float kSeatRetrySec = 0.25f;
+constexpr uint32_t kUnarmedHash = 0xA2719263u;
+// Fallback per-weapon removal for anything the bulk removal leaves behind (the SDK has no REMOVE_WEAPON_FROM_PED).
+constexpr uint64_t kRemoveWeaponOfType = N::WEAPON::_REMOVE_PED_WEAPONS_OF_TYPE;
+
+// PLAYER::_PLAYER_SET_INFINITE_BREATH (player, bool) and _SET_PLAYER_SPECIAL_ABILITY_METER (player, f32 0..1).
+constexpr uint64_t kSetInfiniteBreath = N::PLAYER::_PLAYER_SET_INFINITE_BREATH;
+constexpr uint64_t kSetSpecialAbilityMeter = N::PLAYER::_SET_PLAYER_SPECIAL_ABILITY_METER;
 
 bool Same(vise::NativeHandle a, vise::NativeHandle b) noexcept {
     return a.lo == b.lo && a.hi == b.hi;
+}
+
+void RefillArmour(const vise_host_api_v1* host, vise::NativeHandle pedHandle) noexcept {
+    const vise::game::Ped ped(host, pedHandle);
+    for (int32_t zone = 0; zone < vise::game::Ped::kArmourZoneCount; ++zone) {
+        const float max = vise::game::NativeInvoker(host).call<float>(kGetPedMaxArmourBodyPart, pedHandle, zone);
+        (void)ped.set_armour_zone(zone, (std::isfinite(max) && max > 0.0f) ? max : 100.0f);
+    }
 }
 
 uint32_t AmmoFor(uint32_t key) noexcept {
@@ -68,18 +85,20 @@ float ClampOr(float v, float lo, float hi, float fallback) noexcept {
 } // namespace
 
 void ClampToggles(SandboxToggles& t) noexcept {
-    t.sprintMult = ClampOr(t.sprintMult, 1.0f, 4.0f, 1.0f);
+    t.sprintMax = ClampOr(t.sprintMax, kSprintMaxLo, kSprintMaxHi, kSprintMaxHi);
+    t.noclipSpeed = ClampOr(t.noclipSpeed, kNoclipSpeedLo, kNoclipSpeedHi, 1.0f);
+    t.sprintMult = ClampOr(t.sprintMult, 1.0f, t.sprintMax, 1.0f);
     t.vehPowerMult = ClampOr(t.vehPowerMult, 1.0f, 10.0f, 1.0f);
     t.timeScale = ClampOr(t.timeScale, kTimeScaleMin, kTimeScaleMax, 1.0f);
     t.trafficDensity = ClampOr(t.trafficDensity, kDensityMin, kDensityMax, 1.0f);
     t.pedDensity = ClampOr(t.pedDensity, kDensityMin, kDensityMax, 1.0f);
 }
 
-vise::Vec3 NoclipStep(vise::Vec3 pos, vise::Vec3 camForward, const NoclipInput& in, float dt) noexcept {
+vise::Vec3 NoclipStep(vise::Vec3 pos, vise::Vec3 camForward, const NoclipInput& in, float dt, float speedMult) noexcept {
     if (!vise::game::is_finite(pos)) {
         return pos;
     }
-    const float step = kNoclipSpeed * (in.boost ? kNoclipBoostFactor : 1.0f) * std::clamp(dt, 0.0f, 0.1f);
+    const float step = kNoclipSpeed * std::clamp(speedMult, kNoclipSpeedLo, kNoclipSpeedHi) * (in.boost ? kNoclipBoostFactor : 1.0f) * std::clamp(dt, 0.0f, 0.1f);
     const float fl = std::sqrt(camForward.x * camForward.x + camForward.y * camForward.y +
                                camForward.z * camForward.z);
     vise::Vec3 f{ 0.0f, 1.0f, 0.0f };
@@ -132,9 +151,9 @@ void Sandbox::Tick(const vise_host_api_v1* host,
     }
     ApplyToggles(host, toggles, dt);
     StepSpawn(host, imageBase, dt);
-    StepWeapons(host, imageBase);
+    StepSeat(host, dt);
     StepTeleport(host, dt);
-    snap_.busy = spawn_.phase != PendingSpawn::Phase::None || !weaponQueue_.empty() || teleport_.active;
+    snap_.busy = spawn_.phase != PendingSpawn::Phase::None || seat_.active || teleport_.active;
 }
 
 SandboxSnapshot Sandbox::Snapshot() const {
@@ -147,6 +166,7 @@ void Sandbox::ApplyToggles(const vise_host_api_v1* host, const SandboxToggles& t
 
     if (t.invincible || applied_.invincible) {
         (void)player.set_invincible(t.invincible);
+        ApplyGodStats(host, t.invincible);
     }
 
     if (t.lockWanted) {
@@ -156,12 +176,26 @@ void Sandbox::ApplyToggles(const vise_host_api_v1* host, const SandboxToggles& t
         (void)player.set_max_wanted_level(Player::kMaxWantedLevel);
     }
 
+    // Sprint speed: the SDK has no SET_RUN_SPRINT_MULTIPLIER_FOR_PLAYER, and the engine resets move multipliers
+    // between frames, so both the scripted player multiplier and the ped move-rate override (which scales
+    // past the usual cap) are re-sent every tick. The override is set back to 1.0 when it stops applying to a ped.
+    const vise::game::NativeInvoker inv(host);
     const bool sprinting = t.sprintMult > 1.001f;
+    if (movePed_.valid() && (!sprinting || !Same(movePed_, ped_))) {
+        if (Entity(host, movePed_).exists()) {
+            (void)inv.invoke_void(N::PED::SET_PED_MOVE_RATE_OVERRIDE, movePed_, 1.0f);
+        }
+        movePed_ = {};
+    }
     if (sprinting) {
-        (void)vise::game::NativeInvoker(host).invoke_void(
-            N::PLAYER::_SET_SCRIPTED_PLAYER_MOVE_SPEED_MULTIPLIER, std::clamp(t.sprintMult, 1.0f, 4.0f), true);
+        const float mult = std::clamp(t.sprintMult, 1.0f, t.sprintMax);
+        (void)inv.invoke_void(N::PLAYER::_SET_SCRIPTED_PLAYER_MOVE_SPEED_MULTIPLIER, mult, true);
+        if (ped_.valid()) {
+            (void)inv.invoke_void(N::PED::SET_PED_MOVE_RATE_OVERRIDE, ped_, mult);
+            movePed_ = ped_;
+        }
     } else if (applied_.sprintMult > 1.001f) {
-        (void)vise::game::NativeInvoker(host).invoke_void(N::PLAYER::_RESET_SCRIPTED_PLAYER_MOVE_SPEED_MULTIPLIER);
+        (void)inv.invoke_void(N::PLAYER::_RESET_SCRIPTED_PLAYER_MOVE_SPEED_MULTIPLIER);
     }
 
     if (ped_.valid() && (t.infiniteAmmo || applied_.infiniteAmmo)) {
@@ -199,22 +233,36 @@ void Sandbox::ApplyToggles(const vise_host_api_v1* host, const SandboxToggles& t
         poweredMult_ = power;
     }
 
-    // Super jump: on a real jump's rising edge, replace the velocity with a strong upward one.
-    // shortcut: velocity impulse only (no engine super-jump flag), upgrade if jumps feel short.
+    // Super jump: the SDK has no SET_SUPER_JUMP_THIS_FRAME, so a jump (IS_PED_JUMPING rising edge, or a
+    // vertical-velocity rising edge as a fallback) starts a short window in which upward velocity is
+    // re-applied every tick; one set would be overwritten by the jump animation on the next frame.
     jumpCooldownSec_ = std::max(0.0f, jumpCooldownSec_ - dt);
+    jumpBoostSec_ = std::max(0.0f, jumpBoostSec_ - dt);
     if (t.superJump && ped_.valid() && !vehicle_.valid()) {
         const Entity pedEnt(host, ped_);
         const vise::Vec3 vel = pedEnt.get_velocity();
-        if (vise::game::is_finite(vel)) {
-            if (jumpCooldownSec_ <= 0.0f && prevVelZ_ < 1.2f && vel.z >= 1.8f) {
-                (void)pedEnt.set_velocity({ std::clamp(vel.x * 1.35f, -22.0f, 22.0f),
-                                            std::clamp(vel.y * 1.35f, -22.0f, 22.0f), 14.5f });
-                jumpCooldownSec_ = 0.65f;
-            }
-            prevVelZ_ = vel.z;
+        const bool jumping = inv.call<bool>(N::PED::IS_PED_JUMPING, ped_);
+        const bool velEdge = vise::game::is_finite(vel) && prevVelZ_ < 1.2f && vel.z >= 1.8f;
+        float horiz = 1.0f;
+        if (jumpCooldownSec_ <= 0.0f && ((jumping && !prevJumping_) || velEdge)) {
+            jumpBoostSec_ = kSuperJumpBoostSec;
+            jumpCooldownSec_ = 0.65f;
+            horiz = 1.35f;
         }
+        if (jumpBoostSec_ > 0.0f && vise::game::is_finite(vel)) {
+            (void)pedEnt.set_velocity({ std::clamp(vel.x * horiz, -22.0f, 22.0f),
+                                        std::clamp(vel.y * horiz, -22.0f, 22.0f), std::max(vel.z, kSuperJumpVelZ) });
+        }
+        prevJumping_ = jumping;
+        prevVelZ_ = vise::game::is_finite(vel) ? vel.z : 0.0f;
     } else {
         prevVelZ_ = 0.0f;
+        prevJumping_ = false;
+        jumpBoostSec_ = 0.0f;
+    }
+
+    if (t.instantBrake && vehicle_.valid()) {
+        (void)Vehicle(host, vehicle_).set_forward_speed(0.0f);
     }
 
     ApplyWorldAndCombat(host, t, dt);
@@ -222,7 +270,36 @@ void Sandbox::ApplyToggles(const vise_host_api_v1* host, const SandboxToggles& t
     applied_ = t;
 }
 
-void Sandbox::ApplyWorldAndCombat(const vise_host_api_v1* host, const SandboxToggles& t, float dt) noexcept {
+// God Mode also locks every player meter the SDK exposes at max, each tick: health, armour, stamina,
+// breath and the special ability bar. The SDK has no hunger/thirst/fatigue natives, so none are touched.
+// Per-ped flags follow the player across character switches (new ped gets them, the old one is restored).
+void Sandbox::ApplyGodStats(const vise_host_api_v1* host, bool on) noexcept {
+    const vise::game::NativeInvoker inv(host);
+    if (godPed_.valid() && (!on || !Same(godPed_, ped_))) {
+        const vise::game::Ped old(host, godPed_);
+        if (old.exists()) {
+            (void)old.set_infinite_stamina(false);
+        }
+        godPed_ = {};
+    }
+    if (!on) {
+        (void)inv.invoke_void(kSetInfiniteBreath, 0, false);
+        return;
+    }
+    if (!ped_.valid()) {
+        return;
+    }
+    const vise::game::Ped ped(host, ped_);
+    (void)Player::local(host).heal();
+    RefillArmour(host, ped_);
+    (void)ped.set_infinite_stamina(true);
+    (void)Player::local(host).restore_stamina(1.0f);
+    (void)inv.invoke_void(kSetInfiniteBreath, 0, true);
+    (void)inv.invoke_void(kSetSpecialAbilityMeter, 0, 1.0f);
+    godPed_ = ped_;
+}
+
+void Sandbox::ApplyWorldAndCombat(const vise_host_api_v1* host, const SandboxToggles& t, float /*dt*/) noexcept {
     const vise::game::NativeInvoker inv(host);
     const World world(host);
     auto changed = [](float a, float b) { return std::fabs(a - b) > 0.01f; };
@@ -245,24 +322,6 @@ void Sandbox::ApplyWorldAndCombat(const vise_host_api_v1* host, const SandboxTog
 
     if (t.explosiveAmmo != applied_.explosiveAmmo) {
         (void)Player::local(host).set_explosive_ammo_cheat(t.explosiveAmmo);
-    }
-
-    // Horn boost: while the driver holds the horn, push the car along its heading.
-    if (t.hornBoost && vehicle_.valid() && ped_.valid() &&
-        inv.call<bool>(N::PED::_IS_PED_PRESSING_HORN, ped_)) {
-        const Entity veh(host, vehicle_);
-        const vise::Vec3 fwd = veh.forward();
-        vise::Vec3 vel = veh.get_velocity();
-        if (vise::game::is_finite(fwd) && vise::game::is_finite(vel)) {
-            const float add = kHornBoostAccel * std::clamp(dt, 0.0f, 0.1f);
-            vel = { vel.x + fwd.x * add, vel.y + fwd.y * add, vel.z + fwd.z * add };
-            const float speed = std::sqrt(vel.x * vel.x + vel.y * vel.y + vel.z * vel.z);
-            if (speed > kHornBoostMaxSpeed) {
-                const float k = kHornBoostMaxSpeed / speed;
-                vel = { vel.x * k, vel.y * k, vel.z * k };
-            }
-            (void)veh.set_velocity(vel);
-        }
     }
 
     // Time scale: slow motion only (0.1x - 1x); 1x is sent once when it is switched back off.
@@ -314,15 +373,14 @@ void Sandbox::StepNoclip(const vise_host_api_v1* host, const SandboxToggles& t, 
     const vise::Vec3 pos = ent.coords(true);
     const vise::Vec3 fwd = vise::game::Camera(host).cam_forward();
     if (vise::game::is_finite(pos) && vise::game::is_finite(fwd)) {
-        (void)ent.set_coords(NoclipStep(pos, fwd, noclipIn_, dt));
+        (void)ent.set_coords(NoclipStep(pos, fwd, noclipIn_, dt, t.noclipSpeed));
     }
 }
 
 void Sandbox::Run(const vise_host_api_v1* host, uintptr_t imageBase, const SandboxCommand& cmd) noexcept {
     const Player player = Player::local(host);
     const bool needsVehicle = cmd.type == SandboxCmd::RepairVehicle || cmd.type == SandboxCmd::WashVehicle ||
-                              cmd.type == SandboxCmd::PaintVehicle || cmd.type == SandboxCmd::FlipVehicle ||
-                              cmd.type == SandboxCmd::BrakeVehicle;
+                              cmd.type == SandboxCmd::PaintVehicle || cmd.type == SandboxCmd::FlipVehicle;
     if (!ped_.valid() && cmd.type != SandboxCmd::SetWeather && cmd.type != SandboxCmd::SetClock) {
         snap_.status = "Player not available yet";
         return;
@@ -335,11 +393,7 @@ void Sandbox::Run(const vise_host_api_v1* host, uintptr_t imageBase, const Sandb
     switch (cmd.type) {
         case SandboxCmd::HealArmour: {
             (void)player.heal();
-            const vise::game::Ped ped(host, ped_);
-            for (int32_t zone = 0; zone < vise::game::Ped::kArmourZoneCount; ++zone) {
-                const float max = vise::game::NativeInvoker(host).call<float>(kGetPedMaxArmourBodyPart, ped_, zone);
-                (void)ped.set_armour_zone(zone, (std::isfinite(max) && max > 0.0f) ? max : 100.0f);
-            }
+            RefillArmour(host, ped_);
             snap_.status = "Health and armour refilled";
             break;
         }
@@ -360,20 +414,6 @@ void Sandbox::Run(const vise_host_api_v1* host, uintptr_t imageBase, const Sandb
             break;
         case SandboxCmd::PaintVehicle:
             Paint(host, imageBase, cmd.a);
-            break;
-        case SandboxCmd::GiveAllWeapons:
-            if (!weaponQueue_.empty()) {
-                snap_.status = "Weapons are still being granted";
-                break;
-            }
-            // Raise the long-gun carry cap so the inventory accepts the whole arsenal.
-            (void)Weapon(host).set_longarm_carry_limit(ped_, static_cast<int32_t>(Weapon::kMaxLongarmCarryLimit));
-            for (const WeaponEntry& w : kWeaponCatalog) {
-                weaponQueue_.push_back(w.key);
-            }
-            weaponsGranted_ = 0;
-            weaponsRefused_ = 0;
-            snap_.status = "Granting weapons...";
             break;
         case SandboxCmd::SetWeather:
             if (cmd.a >= 0 && cmd.a < static_cast<int32_t>(std::size(kWeathers))) {
@@ -415,13 +455,8 @@ void Sandbox::Run(const vise_host_api_v1* host, uintptr_t imageBase, const Sandb
             (void)Vehicle(host, vehicle_).set_on_ground_properly();
             snap_.status = "Vehicle flipped upright";
             break;
-        case SandboxCmd::BrakeVehicle:
-            (void)Vehicle(host, vehicle_).set_forward_speed(0.0f);
-            snap_.status = "Vehicle stopped";
-            break;
         case SandboxCmd::RemoveAllWeapons:
-            weaponQueue_.clear();
-            (void)vise::game::NativeInvoker(host).invoke_void(kRemovePedAllWeapons, ped_, true, false);
+            RemoveAllWeapons(host);
             snap_.status = "All weapons removed";
             break;
         case SandboxCmd::SetTargetingMode: {
@@ -578,43 +613,74 @@ void Sandbox::StepSpawn(const vise_host_api_v1* host, uintptr_t imageBase, float
     }
     const vise::game::NativeInvoker inv(host);
     (void)inv.invoke_void(N::ENTITY::SET_ENTITY_AS_MISSION_ENTITY, found, true, true);
-    if (ped_.valid() && applied_.spawnInside) {
-        (void)Vehicle(host, found).warp_ped_into(ped_, -1);
-    }
-    // The player is already in the new vehicle, so removing the old one cannot drop them.
-    if (applied_.despawnPrevious && lastSpawned_.valid() && !Same(lastSpawned_, found)) {
-        Entity old(host, lastSpawned_);
-        if (old.exists()) {
-            (void)old.delete_entity_safe(true);
-        }
+    const vise::NativeHandle previous = (applied_.despawnPrevious && lastSpawned_.valid() && !Same(lastSpawned_, found))
+                                            ? lastSpawned_
+                                            : vise::NativeHandle{};
+    if (ped_.valid() && applied_.spawnInside && Entity(host, found).exists()) {
+        SeatPlayerIn(host, found, previous);
+    } else {
+        DeleteVehicle(host, previous);
     }
     lastSpawned_ = found;
     finish("Spawned " + spawn_.name);
 }
 
-void Sandbox::StepWeapons(const vise_host_api_v1* host, uintptr_t imageBase) noexcept {
-    if (weaponQueue_.empty()) {
-        return;
-    }
-    if (!ped_.valid()) {
-        weaponQueue_.clear();
-        snap_.status = "Weapon grant cancelled: player unavailable";
-        return;
-    }
-    // One transaction per tick keeps the inventory queue from overflowing.
-    const uint32_t key = weaponQueue_.front();
-    weaponQueue_.pop_front();
-    if (!Weapon(host).ped_has(ped_, key)) {
-        if (rage::mem::SubmitWeaponAcquire(imageBase, ped_, key, AmmoFor(key))) {
-            ++weaponsGranted_;
-        } else {
-            ++weaponsRefused_;
+void Sandbox::RemoveAllWeapons(const vise_host_api_v1* host) noexcept {
+    const vise::game::NativeInvoker inv(host);
+    const Weapon weapons(host);
+    (void)inv.invoke_void(kRemovePedAllWeapons, ped_, true, false);
+    for (const WeaponEntry& w : kWeaponCatalog) {
+        if (weapons.ped_has(ped_, w.key)) {
+            (void)inv.invoke_void(kRemoveWeaponOfType, ped_, w.key, true);
         }
     }
-    if (weaponQueue_.empty()) {
-        snap_.status = weaponsRefused_ == 0
-            ? Fmt("Granted %.0f weapons", weaponsGranted_)
-            : Fmt("Granted %.0f weapons, %.0f refused", weaponsGranted_, weaponsRefused_);
+    (void)weapons.equip(ped_, kUnarmedHash, true);
+}
+
+void Sandbox::SeatPlayerIn(const vise_host_api_v1* host, vise::NativeHandle vehicle,
+                           vise::NativeHandle previous) noexcept {
+    if (!ped_.valid() || !Entity(host, vehicle).exists()) {
+        return;
+    }
+    // The new vehicle is not always ready the first frame: StepSeat keeps trying until the game agrees.
+    seat_ = { true, vehicle, previous, 0.0f, 0.0f };
+    (void)Vehicle(host, vehicle).warp_ped_into(ped_, -1);
+}
+
+void Sandbox::DeleteVehicle(const vise_host_api_v1* host, vise::NativeHandle veh) noexcept {
+    if (!veh.valid()) {
+        return;
+    }
+    Entity old(host, veh);
+    if (old.exists()) {
+        (void)old.delete_entity_safe(true);
+    }
+}
+
+void Sandbox::StepSeat(const vise_host_api_v1* host, float dt) noexcept {
+    if (!seat_.active) {
+        return;
+    }
+    seat_.elapsedSec += dt;
+    seat_.retrySec += dt;
+    if (!Entity(host, seat_.vehicle).exists()) {
+        seat_ = {};
+        return;
+    }
+    if (ped_.valid() && Same(vehicle_, seat_.vehicle)) {
+        DeleteVehicle(host, seat_.previous);  // seated: the old vehicle can go without dropping the player
+        seat_ = {};
+        return;
+    }
+    if (seat_.elapsedSec > kSeatTimeoutSec || !ped_.valid()) {
+        snap_.status = "Spawned, but could not seat the player";
+        seat_ = {};
+        return;
+    }
+    if (seat_.retrySec >= kSeatRetrySec) {
+        seat_.retrySec = 0.0f;
+        // Direct seating when the warp task was not picked up.
+        (void)vise::game::NativeInvoker(host).invoke_void(N::PED::SET_PED_INTO_VEHICLE, ped_, seat_.vehicle, -1);
     }
 }
 

@@ -23,9 +23,9 @@ namespace vc::Menu {
 namespace {
 
 // Main menu, then one drill-down page per category.
-enum Page : int { kMain = -1, kPlayer = 0, kVehicle, kWeapons, kWorld, kTeleport, kPageCount };
+enum Page : int { kMain = -1, kPlayer = 0, kVehicle, kWeapons, kWorld, kTeleport, kSettings, kPageCount };
 constexpr const char* kPageNames[kPageCount] = { "PLAYER OPTIONS", "VEHICLE SPAWNER", "WEAPON LOADOUT", "WORLD & TIME",
-                                                 "TELEPORT MANAGER" };
+                                                 "TELEPORT MANAGER", "SETTINGS" };
 
 enum class Badge { None, On, Off, Chevron, Action };
 
@@ -49,19 +49,19 @@ struct RowDef {
 };
 
 // Retro-synthwave palette.
-constexpr ImU32 kColPanel = IM_COL32(18, 11, 30, 240);       // #120B1E, 94%
+ImU32 kColPanel = IM_COL32(18, 11, 30, 240);                // #120B1E, alpha follows Background Opacity
 constexpr ImU32 kColRow = IM_COL32(24, 16, 40, 240);         // #181028
-constexpr ImU32 kColIndexBar = IM_COL32(6, 3, 12, 248);
-constexpr ImU32 kColFooter = IM_COL32(14, 9, 24, 240);
-constexpr ImU32 kColMagenta = IM_COL32(255, 42, 133, 255);   // #FF2A85
-constexpr ImU32 kColCyan = IM_COL32(0, 229, 255, 255);       // #00E5FF
+ImU32 kColIndexBar = IM_COL32(6, 3, 12, 248);
+ImU32 kColFooter = IM_COL32(14, 9, 24, 240);
+ImU32 kColMagenta = IM_COL32(255, 42, 133, 255);            // primary accent (theme)
+ImU32 kColCyan = IM_COL32(0, 229, 255, 255);                // secondary accent (theme)
 constexpr ImU32 kColGreen = IM_COL32(0, 230, 118, 255);      // #00E676
 constexpr ImU32 kColGreenText = IM_COL32(4, 46, 24, 255);
 constexpr ImU32 kColWhite = IM_COL32(255, 255, 255, 255);
 constexpr ImU32 kColLavender = IM_COL32(190, 172, 224, 255);
 constexpr ImU32 kColSlate = IM_COL32(124, 114, 150, 255);
-constexpr ImU32 kColSelectL = IM_COL32(255, 42, 133, 235);
-constexpr ImU32 kColSelectR = IM_COL32(168, 48, 196, 235);
+ImU32 kColSelectL = IM_COL32(255, 42, 133, 235);
+ImU32 kColSelectR = IM_COL32(168, 48, 196, 235);
 constexpr ImU32 kColInk = IM_COL32(34, 10, 54, 255);         // silhouettes and text outlines
 constexpr ImU32 kColDash = IM_COL32(124, 114, 150, 150);
 constexpr float kFontSize = 18.0f;
@@ -82,7 +82,39 @@ int g_weaponIdx = 0;
 int g_targeting = 0;
 int g_landmark = 0;
 int g_scroll[kPageCount + 1]{};  // first visible row per page (index 0 = main menu)
-constexpr int kMaxVisibleRows = 9;
+Config* g_cfg = nullptr;            // live config edited by the Settings tab
+std::filesystem::path g_dir;        // where VImenu.ini lives
+float g_lastPanelH = 640.0f;        // measured last frame, for vertical centring
+
+enum class Capture { None, Menu, Noclip };
+Capture g_capture = Capture::None;
+bool g_capHeld[256]{};
+std::string g_notice;
+double g_noticeUntil = 0.0;
+
+void Notice(std::string text) {
+    g_notice = std::move(text);
+    g_noticeUntil = ImGui::GetTime() + 4.0;
+}
+
+// Accent colours, selection gradient and panel opacity follow the config every frame.
+void ApplyTheme(const Config& cfg) {
+    const auto& p = cfg.theme.primary;
+    const auto& q = cfg.theme.secondary;
+    const int a = std::clamp(cfg.opacityPct, kOpacityMin, kOpacityMax) * 255 / 100;
+    kColMagenta = IM_COL32(p[0], p[1], p[2], 255);
+    kColCyan = IM_COL32(q[0], q[1], q[2], 255);
+    kColSelectL = IM_COL32(p[0], p[1], p[2], 235);
+    kColSelectR = IM_COL32((p[0] + 81) / 2, (p[1] + 54) / 2, std::min(255, (p[2] + 259) / 2), 235);
+    kColPanel = IM_COL32(18, 11, 30, a);
+    kColIndexBar = IM_COL32(6, 3, 12, std::min(255, a + 8));
+    kColFooter = IM_COL32(14, 9, 24, a);
+}
+
+void ApplyConfigEffects(const Config& cfg) {
+    Input::SetHotkeys(cfg);
+    MenuBridge::ApplyLimits(cfg);
+}
 
 std::string Fmt(const char* fmt, double v) {
     char buf[48]{};
@@ -208,6 +240,173 @@ RowDef Stepper(std::string label, const std::string& name, std::string desc, int
     return r;
 }
 
+// "< 12 >" row for an int setting: Left/Right (or the wheel) steps it inside [lo, hi].
+RowDef IntRow(const char* label, int& field, int lo, int hi, int step, const char* fmt, const char* desc,
+              std::function<void()> onChange = nullptr) {
+    char buf[40]{};
+    std::snprintf(buf, sizeof(buf), fmt, field);
+    RowDef r = Value(label, std::string("< ") + buf + " >", desc,
+                     [&field, lo, hi, step, onChange = std::move(onChange)](const RowInput& in) {
+                         if (in.adjust != 0) {
+                             field = std::clamp(field + step * in.adjust, lo, hi);
+                             if (onChange) {
+                                 onChange();
+                             }
+                         }
+                     });
+    r.numeric = true;
+    return r;
+}
+
+// Same for a float setting, snapped to its step so repeated nudges never drift.
+RowDef FloatRow(const char* label, float& field, float lo, float hi, float step, const char* fmt, const char* desc) {
+    char buf[40]{};
+    std::snprintf(buf, sizeof(buf), fmt, static_cast<double>(field));
+    RowDef r = Value(label, std::string("< ") + buf + " >", desc, [&field, lo, hi, step](const RowInput& in) {
+        if (in.adjust != 0) {
+            field = std::clamp(std::round((field + step * static_cast<float>(in.adjust)) / step) * step, lo, hi);
+        }
+    });
+    r.numeric = true;
+    return r;
+}
+
+// One colour channel (0-255 in steps of 15); touching it switches the theme to Custom.
+RowDef ColorRow(const char* label, uint8_t& channel, ThemeConfig& theme, const char* desc) {
+    int v = channel;
+    RowDef r = IntRow(label, v, 0, 255, 15, "%d", desc);
+    r.act = [&channel, &theme](const RowInput& in) {
+        if (in.adjust != 0) {
+            channel = static_cast<uint8_t>(std::clamp(static_cast<int>(channel) + 15 * in.adjust, 0, 255));
+            theme.preset = kThemeCustom;
+        }
+    };
+    return r;
+}
+
+// Key binding row: A starts "Press a key..." capture for it.
+RowDef KeyRow(const char* label, uint32_t vk, Capture which, const char* desc) {
+    const bool capturing = g_capture == which;
+    return Value(label, capturing ? "Press a key..." : WideToAscii(FriendlyKeyName(vk)), desc, [which](const RowInput& in) {
+        if (in.select) {
+            g_capture = which;
+            for (int k = 0; k < 256; ++k) {
+                g_capHeld[k] = Input::RealKeyDown(static_cast<uint32_t>(k));
+            }
+        }
+    });
+}
+
+// Keys a binding may not use: Backspace / Esc cancel, Alt is the Alt+F4 guard, modifiers are ambiguous.
+bool CaptureForbidden(uint32_t vk) {
+    return vk < 9 || vk == VK_ESCAPE || vk == VK_SHIFT || vk == VK_CONTROL || vk == VK_MENU || vk == VK_LMENU ||
+           vk == VK_RMENU || IsBackVk(vk);
+}
+
+// Polls the hardware for the next fresh key press while a binding is being captured.
+void PollCapture(Config& cfg) {
+    if (Input::RealKeyDown(VK_BACK) && !g_capHeld[VK_BACK]) {
+        g_capture = Capture::None;
+        Notice("Key capture cancelled");
+        return;
+    }
+    for (uint32_t vk = 9; vk < 255; ++vk) {
+        const bool down = Input::RealKeyDown(vk);
+        const bool fresh = down && !g_capHeld[vk];
+        g_capHeld[vk] = down;
+        if (!fresh || CaptureForbidden(vk)) {
+            continue;
+        }
+        (cfg.controls.*(g_capture == Capture::Menu ? &ControlsConfig::keyToggleMenu : &ControlsConfig::keyNoclip)) = vk;
+        const bool ok = SaveConfig(g_dir, cfg);  // whole config, so a hot reload cannot drop unsaved edits
+        Notice(std::string(g_capture == Capture::Menu ? "Menu key" : "Noclip key") + " bound to " +
+               WideToAscii(FriendlyKeyName(vk)) + (ok ? " and saved" : " (could not save VImenu.ini)"));
+        g_capture = Capture::None;
+        return;
+    }
+}
+
+void BuildSettingsRows(std::vector<RowDef>& rows, Config& cfg) {
+    auto sectionStart = [&rows](RowDef r) {
+        r.dashedBefore = true;
+        rows.push_back(std::move(r));
+    };
+    // Keybinds
+    rows.push_back(KeyRow("Menu Toggle Key", cfg.controls.keyToggleMenu, Capture::Menu,
+                          "A, then press any key (Backspace cancels). Saved at once. Held Alt never triggers it."));
+    rows.push_back(KeyRow("Noclip Toggle Key", cfg.controls.keyNoclip, Capture::Noclip,
+                          "A, then press any key (Backspace cancels). Toggles free-fly with the menu closed."));
+    const int combo = PadComboIndex(cfg.controls);
+    const int count = static_cast<int>(std::size(kPadCombos));
+    RowDef pad = Value("Controller Combo", std::string("< ") + (combo >= 0 ? kPadCombos[combo].name : "Custom") + " >",
+                       "Left/Right picks the controller button combo that opens the menu.",
+                       [&cfg, combo, count](const RowInput& in) {
+                           if (in.adjust != 0) {
+                               const int cur = combo >= 0 ? combo : (in.adjust > 0 ? -1 : 0);
+                               ApplyPadCombo(cfg.controls, (cur + in.adjust + count) % count);
+                           }
+                       });
+    pad.numeric = true;
+    rows.push_back(std::move(pad));
+
+    // Appearance & layout
+    ThemeConfig& th = cfg.theme;
+    RowDef preset = Stepper("Theme Preset", kThemePresets[th.preset].name, "Left/Right picks a colour theme.",
+                            th.preset, static_cast<int>(std::size(kThemePresets)),
+                            [&th] { ApplyThemePreset(th, th.preset); });
+    preset.dashedBefore = true;
+    rows.push_back(std::move(preset));
+    rows.push_back(ColorRow("Primary Accent R", th.primary[0], th, "Red channel of the primary accent."));
+    rows.push_back(ColorRow("Primary Accent G", th.primary[1], th, "Green channel of the primary accent."));
+    rows.push_back(ColorRow("Primary Accent B", th.primary[2], th, "Blue channel of the primary accent."));
+    rows.push_back(ColorRow("Secondary Accent R", th.secondary[0], th, "Red channel of the secondary accent."));
+    rows.push_back(ColorRow("Secondary Accent G", th.secondary[1], th, "Green channel of the secondary accent."));
+    rows.push_back(ColorRow("Secondary Accent B", th.secondary[2], th, "Blue channel of the secondary accent."));
+    rows.push_back(FloatRow("Overlay Scale", cfg.menuScale, kScaleMin, kScaleMax, 0.05f, "%.2fx",
+                            "Size of the whole overlay (0.80x - 1.50x)."));
+    rows.push_back(IntRow("Background Opacity", cfg.opacityPct, kOpacityMin, kOpacityMax, 5, "%d%%",
+                          "How solid the panel background is (40% - 100%)."));
+    rows.push_back(IntRow("Visible Rows", cfg.visibleRows, kRowsMin, kRowsMax, 1, "%d",
+                          "Rows shown per page before the list scrolls (7 - 15)."));
+    rows.push_back(Stepper("Overlay Position", kPositionNames[cfg.position], "Left/Right picks the screen anchor.",
+                           cfg.position, static_cast<int>(std::size(kPositionNames))));
+    rows.push_back(IntRow("Overlay X Offset", cfg.offsetX, -kOffsetMax, kOffsetMax, 10, "%d px",
+                          "Fine-tunes the position sideways."));
+    rows.push_back(IntRow("Overlay Y Offset", cfg.offsetY, -kOffsetMax, kOffsetMax, 10, "%d px",
+                          "Fine-tunes the position up / down."));
+    rows.push_back(Toggle("Show Header Banner", cfg.showBanner, "Shows the VImenu banner above the list."));
+    rows.push_back(Toggle("Show Footer Key Hints", cfg.showFooter, "Shows the key hint bar under the list."));
+
+    // Startup & gameplay defaults
+    RowDef startOpen = Toggle("Start Menu Open on Inject", cfg.startOpen, "Opens the menu as soon as VImenu loads.");
+    startOpen.dashedBefore = true;
+    rows.push_back(std::move(startOpen));
+    rows.push_back(Toggle("Default God Mode on Inject", cfg.startGodMode, "God Mode starts enabled."));
+    rows.push_back(Toggle("Default Spawn Inside", cfg.spawnInside, "Spawn Inside Vehicle starts enabled."));
+    rows.push_back(Toggle("Default Despawn Previous", cfg.despawnPrevious, "Despawn Previous starts enabled."));
+    rows.push_back(FloatRow("Noclip Base Speed", cfg.noclipSpeed, kNoclipSpeedLo, kNoclipSpeedHi, 0.1f, "%.1fx",
+                            "Free-fly speed multiplier (0.5x - 5.0x)."));
+    rows.push_back(FloatRow("Sprint Max Multiplier", cfg.sprintMax, kSprintMaxLo, kSprintMaxHi, 0.1f, "%.1fx",
+                            "Top of the Sprint Speed range (1.5x - 4.0x)."));
+
+    // Config actions
+    sectionStart(Action("Save Settings to VImenu.ini", "SAVE", "Writes every setting on this page to VImenu.ini.",
+                        [&cfg] {
+                            Notice(SaveConfig(g_dir, cfg) ? "Settings saved to VImenu.ini"
+                                                          : "Could not write VImenu.ini");
+                        }));
+    rows.push_back(Action("Reload Settings from VImenu.ini", "RELOAD", "Discards unsaved changes and re-reads the file.",
+                          [&cfg] {
+                              cfg = LoadOrCreateConfig(g_dir);
+                              Notice("Settings reloaded from VImenu.ini");
+                          }));
+    rows.push_back(Action("Reset All Settings to Defaults", "RESET",
+                          "Restores every setting to its default (press Save to keep it).", [&cfg] {
+                              cfg = Config{};
+                              Notice("Defaults restored - Save to keep them");
+                          }));
+}
+
 std::vector<RowDef> BuildRows(SandboxToggles& t, const SandboxSnapshot& snap) {
     std::vector<RowDef> rows;
     switch (g_page) {
@@ -272,14 +471,13 @@ std::vector<RowDef> BuildRows(SandboxToggles& t, const SandboxSnapshot& snap) {
                                   [] { Send(SandboxCmd::WashVehicle); }));
             rows.push_back(Action("Flip Upright", "RUN", "Puts your current vehicle back on its wheels.",
                                   [] { Send(SandboxCmd::FlipVehicle); }));
-            rows.push_back(Action("Instant Brake", "RUN", "Stops your current vehicle immediately.",
-                                  [] { Send(SandboxCmd::BrakeVehicle); }));
+            rows.push_back(Toggle("Instant Brake", t.instantBrake,
+                                  "While you drive, holds the vehicle at a standstill (forward speed 0) until off."));
             rows.push_back(Toggle("Vehicle God Mode", t.vehInvincible, "The vehicle you drive takes no damage."));
-            rows.push_back(Toggle("Horn Boost", t.hornBoost, "Holding the horn pushes your vehicle forward."));
             rows.push_back(Multiplier("Engine Power", t.vehPowerMult, 1.0f, 10.0f, 0.5f,
                                       "Torque and top speed multiplier for the vehicle you drive (1x - 10x)."));
             const int count = static_cast<int>(std::size(kPaintPresets));
-            rows.push_back(Value("Paint Preset", std::string("< ") + kPaintPresets[g_paintPreset].name + " >",
+            RowDef paint = Value("Paint Preset", std::string("< ") + kPaintPresets[g_paintPreset].name + " >",
                                  "Left/Right picks a primary + secondary colour preset, A paints your vehicle.",
                                  [count](const RowInput& in) {
                                      if (in.adjust != 0) {
@@ -287,14 +485,13 @@ std::vector<RowDef> BuildRows(SandboxToggles& t, const SandboxSnapshot& snap) {
                                      } else if (in.select) {
                                          Send(SandboxCmd::PaintVehicle, g_paintPreset);
                                      }
-                                 }));
+                                 });
+            paint.numeric = true;  // Left/Right changes the value instead of switching tabs
+            rows.push_back(std::move(paint));
             break;
         }
         case kWeapons:
-            rows.push_back(Action("Grant All Weapons", snap.busy ? "BUSY" : "RUN",
-                                  "Adds every weapon to your inventory (raises the long-gun carry limit first).",
-                                  [] { Send(SandboxCmd::GiveAllWeapons); }));
-            rows.push_back(Action("Remove All Weapons", "RUN", "Takes every weapon away from the player.",
+            rows.push_back(Action("Remove All Weapons", "RUN", "Takes every weapon away and switches to unarmed.",
                                   [] { Send(SandboxCmd::RemoveAllWeapons); }));
             rows.push_back(Stepper("Weapon", kWeaponCatalog[g_weaponIdx].name, "Left/Right picks a weapon, A gives it.",
                                    g_weaponIdx, static_cast<int>(std::size(kWeaponCatalog)), nullptr,
@@ -311,7 +508,7 @@ std::vector<RowDef> BuildRows(SandboxToggles& t, const SandboxSnapshot& snap) {
             break;
         case kWorld: {
             const int count = static_cast<int>(std::size(kWeathers));
-            rows.push_back(Value("Weather", std::string("< ") + kWeathers[g_weather].name + " >",
+            RowDef weather = Value("Weather", std::string("< ") + kWeathers[g_weather].name + " >",
                                  "Left/Right changes the weather immediately.", [count](const RowInput& in) {
                                      if (in.adjust != 0) {
                                          g_weather = (g_weather + in.adjust + count) % count;
@@ -319,7 +516,9 @@ std::vector<RowDef> BuildRows(SandboxToggles& t, const SandboxSnapshot& snap) {
                                      if (in.adjust != 0 || in.select) {
                                          Send(SandboxCmd::SetWeather, g_weather);
                                      }
-                                 }));
+                                 });
+            weather.numeric = true;  // Left/Right cycles the preset instead of switching tabs
+            rows.push_back(std::move(weather));
             const int minutes = std::clamp(snap.clockHour, 0, 23) * 60 + std::clamp(snap.clockMinute, 0, 59);
             char clock[24]{};
             std::snprintf(clock, sizeof(clock), "< %02d:%02d >", minutes / 60, minutes % 60);
@@ -390,6 +589,11 @@ std::vector<RowDef> BuildRows(SandboxToggles& t, const SandboxSnapshot& snap) {
             }
             break;
         }
+        case kSettings:
+            if (g_cfg) {
+                BuildSettingsRows(rows, *g_cfg);
+            }
+            break;
         default:
             break;
     }
@@ -609,11 +813,18 @@ void ReleaseFonts() {
     g_script = nullptr;
 }
 
-void Render(bool* open, const Config& config) {
+void SetModuleDir(const std::filesystem::path& dir) {
+    g_dir = dir;
+}
+
+void Render(bool* open, Config& config) {
     if (open == nullptr || !*open) {
+        g_capture = Capture::None;
         Input::ResetMenuState();
         return;
     }
+    g_cfg = &config;
+    ApplyTheme(config);
     if (!g_body) {
         g_body = ImGui::GetFont();
     }
@@ -623,11 +834,16 @@ void Render(bool* open, const Config& config) {
 
 
     const ImGuiIO& io = ImGui::GetIO();
-    const MenuInput nav = Input::PollMenu(std::clamp(io.DeltaTime, 0.001f, 0.1f), io.WantTextInput);
+    MenuInput nav = Input::PollMenu(std::clamp(io.DeltaTime, 0.001f, 0.1f), io.WantTextInput);
+    if (g_capture != Capture::None) {
+        nav = {};  // the next key press belongs to the binding being captured
+        PollCapture(config);
+    }
     if (nav.tab != 0 && g_page != kMain) {
         g_page = (g_page + nav.tab + kPageCount) % kPageCount;
     }
     bool back = nav.back;
+    int adjustX = nav.adjustX;
 
     const SandboxSnapshot snap = MenuBridge::GetSnapshot();
     const rage::RuntimeStatus rt = MenuBridge::GetRuntimeStatus();
@@ -647,8 +863,16 @@ void Render(bool* open, const Config& config) {
         sel = 0;
     }
 
+    // Left/Right (Numpad 4/6) on a row that is not a slider/stepper cycles the top-level categories.
+    int cycleDir = 0;
+    if (g_page != kMain && adjustX != 0 && rowCount > 0 &&
+        LeftRightCyclesTabs(rows[static_cast<size_t>(sel)].numeric, rows[static_cast<size_t>(sel)].slider >= 0.0f)) {
+        cycleDir = adjustX;
+        adjustX = 0;
+    }
+
     // Long pages show a window of rows that follows the selection.
-    const int visibleRows = std::min(rowCount, kMaxVisibleRows);
+    const int visibleRows = std::min(rowCount, std::clamp(config.visibleRows, kRowsMin, kRowsMax));
     int& firstRow = g_scroll[g_page + 1];
     if (sel < firstRow) {
         firstRow = sel;
@@ -663,14 +887,20 @@ void Render(bool* open, const Config& config) {
     const float s = std::max(0.5f, (displayH / 1080.0f) * config.menuScale);
     const float panelW = std::min(displayW - 64.0f * s, 470.0f * s);
     const float padX = std::round(22.0f * s);
-    const float bannerH = std::round(panelW * 0.32f);
+    const float bannerH = config.showBanner ? std::round(panelW * 0.32f) : 0.0f;
     const float indexH = std::round(38.0f * s);
     const float rowH = std::round(44.0f * s);
     const float labelSize = 23.0f * s;
     const float pillSize = 17.0f * s;
     const float smallSize = 16.0f * s;
 
-    ImGui::SetNextWindowPos(ImVec2(std::round(32.0f * s), std::round(32.0f * s)), ImGuiCond_Always);
+    const float unit = displayH / 1080.0f;  // offsets are pixels at 1080p
+    const float margin = std::round(32.0f * s);
+    float px = (config.position % 2 == 0) ? margin : displayW - panelW - margin;
+    float py = (config.position < 2) ? margin : (displayH - g_lastPanelH) * 0.5f;
+    px = std::clamp(px + static_cast<float>(config.offsetX) * unit, 0.0f, std::max(0.0f, displayW - panelW));
+    py = std::clamp(py + static_cast<float>(config.offsetY) * unit, 0.0f, std::max(0.0f, displayH - 120.0f * s));
+    ImGui::SetNextWindowPos(ImVec2(std::round(px), std::round(py)), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(panelW, 0.0f), ImGuiCond_Always);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
@@ -693,8 +923,10 @@ void Render(bool* open, const Config& config) {
         dl->ChannelsSplit(2);
         dl->ChannelsSetCurrent(1);
 
-        Banner(dl, top, ImVec2(top.x + w, top.y + bannerH), s);
-        ImGui::Dummy(ImVec2(w, bannerH));
+        if (config.showBanner) {
+            Banner(dl, top, ImVec2(top.x + w, top.y + bannerH), s);
+            ImGui::Dummy(ImVec2(w, bannerH));
+        }
 
         // Index bar: [i/n] and the current page.
         const ImVec2 ib = ImGui::GetCursorScreenPos();
@@ -708,7 +940,7 @@ void Render(bool* open, const Config& config) {
                  g_page == kMain ? kColSlate : kColMagenta, crumb);
         ImGui::Dummy(ImVec2(w, indexH));
 
-        RowInput act{ nav.select, nav.adjustX, nav.adjustAccel, nav.resetOrDelete };
+        RowInput act{ nav.select, adjustX, nav.adjustAccel, nav.resetOrDelete };
         const bool mouseMoved = io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f;
 
         const float listTop = ImGui::GetCursorScreenPos().y;
@@ -835,13 +1067,15 @@ void Render(bool* open, const Config& config) {
             const float innerW = w - padX * 2.0f;
             const char* desc = rowCount > 0 ? rows[static_cast<size_t>(sel)].desc.c_str() : "";
             const bool attached = rt.state == rage::RuntimeStatus::State::Attached;
-            const std::string status = attached ? snap.status : ("Native bridge: " + rt.statusText);
+            const bool noticeLive = !g_notice.empty() && ImGui::GetTime() < g_noticeUntil;
+            const std::string status = noticeLive ? g_notice
+                                                  : (attached ? snap.status : ("Native bridge: " + rt.statusText));
             const float dh = g_body->CalcTextSizeA(smallSize, FLT_MAX, innerW, desc).y;
             const float sh = g_body->CalcTextSizeA(smallSize, FLT_MAX, innerW, status.c_str()).y;
             float y = p.y + 10.0f * s;
             dl->AddText(g_body, smallSize, ImVec2(p.x + padX, y), kColLavender, desc, nullptr, innerW);
             y += dh + 6.0f * s;
-            dl->AddText(g_body, smallSize, ImVec2(p.x + padX, y), attached ? kColCyan : kColMagenta, status.c_str(),
+            dl->AddText(g_body, smallSize, ImVec2(p.x + padX, y), (attached || noticeLive) ? kColCyan : kColMagenta, status.c_str(),
                         nullptr, innerW);
             ImGui::Dummy(ImVec2(w, (y - p.y) + sh + 12.0f * s));
         }
@@ -855,37 +1089,43 @@ void Render(bool* open, const Config& config) {
         NeonFrame(dl, top, ImVec2(top.x + w, bodyBottom), kColMagenta, s);
 
         // Footer prompt bar.
-        ImGui::Dummy(ImVec2(w, 12.0f * s));
-        const ImVec2 f = ImGui::GetCursorScreenPos();
-        const std::string legend =
-            " / D-Pad] Navigate | [ENTER / A] Select | [BACK / B] Back | [" +
-            WideToAscii(FriendlyKeyName(config.controls.keyToggleMenu)) + " / " +
-            WideToAscii(FriendlyPadName(config.controls.padChordMod)) + "+" +
-            WideToAscii(FriendlyPadName(config.controls.padToggleMenu)) + "] Close";
-        const float footPad = 10.0f * s;
-        const float counterW = TextW(g_body, smallSize, counter);
-        const float legendMax = w - padX * 2.0f - counterW - 12.0f * s;
-        const float arrowsW = smallSize * (0.42f * 2.0f + 0.12f) + 2.0f * s;
-        const float legendW =
-            std::max(1.0f, TextW(g_body, smallSize, "[") + arrowsW + TextW(g_body, smallSize, legend.c_str()));
-        const float legendSize = std::min(smallSize, smallSize * legendMax / legendW);
-        const float footH = smallSize + footPad * 2.0f;
-        dl->AddRectFilled(f, ImVec2(f.x + w, f.y + footH), kColFooter);
-        dl->AddLine(f, ImVec2(f.x + w, f.y), kColCyan, std::max(1.0f, 1.5f * s));
-        // "[" + drawn arrows + the rest, on one baseline.
-        float lx = f.x + padX;
-        const float ly = f.y + (footH - legendSize) * 0.5f;
-        dl->AddText(g_body, legendSize, ImVec2(lx, ly), kColWhite, "[");
-        lx += TextW(g_body, legendSize, "[") + 1.0f * s;
-        lx += UpDownArrows(dl, ImVec2(lx, ly), legendSize, kColWhite) + 1.0f * s;
-        dl->AddText(g_body, legendSize, ImVec2(lx, ly), kColWhite, legend.c_str());
-        dl->AddText(g_body, smallSize, ImVec2(f.x + w - padX - counterW, f.y + footPad), kColLavender, counter);
-        ImGui::Dummy(ImVec2(w, footH));
+        if (config.showFooter) {
+            ImGui::Dummy(ImVec2(w, 12.0f * s));
+            const ImVec2 f = ImGui::GetCursorScreenPos();
+            const std::string legend =
+                " / D-Pad] Navigate | [ENTER / A] Select | [BACK / B] Back | [" +
+                WideToAscii(FriendlyKeyName(config.controls.keyToggleMenu)) + " / " +
+                WideToAscii(FriendlyPadName(config.controls.padChordMod)) + "+" +
+                WideToAscii(FriendlyPadName(config.controls.padToggleMenu)) + "] Close";
+            const float footPad = 10.0f * s;
+            const float counterW = TextW(g_body, smallSize, counter);
+            const float legendMax = w - padX * 2.0f - counterW - 12.0f * s;
+            const float arrowsW = smallSize * (0.42f * 2.0f + 0.12f) + 2.0f * s;
+            const float legendW =
+                std::max(1.0f, TextW(g_body, smallSize, "[") + arrowsW + TextW(g_body, smallSize, legend.c_str()));
+            const float legendSize = std::min(smallSize, smallSize * legendMax / legendW);
+            const float footH = smallSize + footPad * 2.0f;
+            dl->AddRectFilled(f, ImVec2(f.x + w, f.y + footH), kColFooter);
+            dl->AddLine(f, ImVec2(f.x + w, f.y), kColCyan, std::max(1.0f, 1.5f * s));
+            // "[" + drawn arrows + the rest, on one baseline.
+            float lx = f.x + padX;
+            const float ly = f.y + (footH - legendSize) * 0.5f;
+            dl->AddText(g_body, legendSize, ImVec2(lx, ly), kColWhite, "[");
+            lx += TextW(g_body, legendSize, "[") + 1.0f * s;
+            lx += UpDownArrows(dl, ImVec2(lx, ly), legendSize, kColWhite) + 1.0f * s;
+            dl->AddText(g_body, legendSize, ImVec2(lx, ly), kColWhite, legend.c_str());
+            dl->AddText(g_body, smallSize, ImVec2(f.x + w - padX - counterW, f.y + footPad), kColLavender, counter);
+            ImGui::Dummy(ImVec2(w, footH));
+        }
+        g_lastPanelH = ImGui::GetWindowSize().y;
     }
     ImGui::End();
     ImGui::PopStyleVar(4);
 
     bool close = false;
+    if (cycleDir != 0 && !back) {
+        g_page = (g_page + cycleDir + kPageCount) % kPageCount;
+    }
     if (back) {
         if (pageAtStart != kMain) {
             g_page = kMain;  // drill back up
@@ -893,6 +1133,11 @@ void Render(bool* open, const Config& config) {
             close = true;
         }
     }
+    if (g_page == kSettings || pageAtStart == kSettings) {
+        ApplyConfigEffects(config);  // key, pad combo and limit edits take effect immediately
+    }
+    toggles.sprintMax = config.sprintMax;
+    toggles.noclipSpeed = config.noclipSpeed;
     if (std::memcmp(&toggles, &before, sizeof(toggles)) != 0) {
         MenuBridge::SetToggles(toggles);
     }

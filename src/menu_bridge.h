@@ -2,6 +2,7 @@
 
 // Mailbox between the DX12 render thread (menu) and the hooked script thread (sandbox).
 
+#include "config.h"
 #include "rage/rage_runtime.h"
 #include "sandbox.h"
 #include "waypoints.h"
@@ -14,6 +15,10 @@ namespace vc::MenuBridge {
 
 // Loads saved locations and starts the script-thread runtime. Render thread, first frame.
 void Initialize(const std::filesystem::path& moduleDir);
+
+// Startup defaults (god mode, spawn toggles) applied once, then the live limits (sprint max, noclip speed).
+void ApplyStartupDefaults(const Config& config);
+void ApplyLimits(const Config& config);
 
 // Render thread: persistent toggles and one-shot commands for the next script tick.
 SandboxToggles GetToggles();

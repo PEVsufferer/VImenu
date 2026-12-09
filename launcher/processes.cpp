@@ -81,6 +81,18 @@ int Rank(const ProcessInfo& p) {
     return 3;
 }
 
+void SortRows(const std::vector<ProcessInfo>& all, std::vector<size_t>& idx) {
+    std::stable_sort(idx.begin(), idx.end(), [&](size_t a, size_t b) {
+        const int ra = Rank(all[a]);
+        const int rb = Rank(all[b]);
+        if (ra != rb) {
+            return ra < rb;
+        }
+        const int c = _wcsicmp(all[a].name.c_str(), all[b].name.c_str());
+        return c != 0 ? c < 0 : all[a].pid < all[b].pid;
+    });
+}
+
 } // namespace
 
 bool IsSystemShellProcess(std::wstring_view exeName) {
@@ -99,6 +111,16 @@ bool IsSystemShellProcess(std::wstring_view exeName) {
         L"StartMenuExperienceHost.exe",
         L"SystemSettings.exe",
         L"LockApp.exe",
+        L"conhost.exe",
+        L"dllhost.exe",
+        L"wininit.exe",
+        L"services.exe",
+        L"lsass.exe",
+        L"fontdrvhost.exe",
+        L"sihost.exe",
+        L"ctfmon.exe",
+        L"taskhostw.exe",
+        L"WmiPrvSE.exe",
     };
     for (const std::wstring_view s : kShellExes) {
         if (EqualsI(exeName, s)) {
@@ -134,7 +156,7 @@ std::vector<ProcessInfo> SnapshotProcesses() {
             p.title = t->second;
         }
 
-        if (p.windowed && !IsSystemShellProcess(p.name)) {
+        if (!IsSystemShellProcess(p.name)) {
             if (const HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, p.pid)) {
                 p.is64Bit = CheckIs64Bit(h);
                 wchar_t path[MAX_PATH]{};
@@ -143,8 +165,10 @@ std::vector<ProcessInfo> SnapshotProcesses() {
                     p.path = path;
                 }
                 CloseHandle(h);
+            } else {
+                p.is64Bit = false;  // inaccessible: cannot be injected, hide from the 64-bit list
             }
-            if (p.is64Bit) {
+            if (p.windowed && p.is64Bit) {
                 ScanModules(p);
             }
         }
@@ -158,24 +182,26 @@ std::vector<size_t> FilterProcesses(const std::vector<ProcessInfo>& all, std::ws
     std::vector<size_t> idx;
     for (size_t i = 0; i < all.size(); ++i) {
         const ProcessInfo& p = all[i];
-        if (dx12Only) {
-            if (!p.is64Bit || !p.d3d12 || IsSystemShellProcess(p.name)) {
-                continue;
-            }
+        if (!p.is64Bit || (dx12Only && (!p.d3d12 || IsSystemShellProcess(p.name)))) {
+            continue;
         }
         if (ContainsI(p.name, query) || ContainsI(p.title, query) || ContainsI(std::to_wstring(p.pid), query)) {
             idx.push_back(i);
         }
     }
-    std::stable_sort(idx.begin(), idx.end(), [&](size_t a, size_t b) {
-        const int ra = Rank(all[a]);
-        const int rb = Rank(all[b]);
-        if (ra != rb) {
-            return ra < rb;
+    SortRows(all, idx);
+    return idx;
+}
+
+std::vector<size_t> ListProcesses(const std::vector<ProcessInfo>& all, bool showAll) {
+    std::vector<size_t> idx;
+    for (size_t i = 0; i < all.size(); ++i) {
+        const ProcessInfo& p = all[i];
+        if (p.is64Bit && !IsSystemShellProcess(p.name) && (showAll || p.d3d12 || p.windowed)) {
+            idx.push_back(i);
         }
-        const int c = _wcsicmp(all[a].name.c_str(), all[b].name.c_str());
-        return c != 0 ? c < 0 : all[a].pid < all[b].pid;
-    });
+    }
+    SortRows(all, idx);
     return idx;
 }
 
@@ -195,6 +221,13 @@ size_t FindPreferredTarget(const std::vector<ProcessInfo>& procs) {
         }
     }
     return dx12Fallback;
+}
+
+std::wstring StateLabel(const ProcessInfo& p) {
+    if (p.vimenu) return L"INJECTED";
+    if (p.d3d12) return L"DX12";
+    if (p.windowed) return L"WINDOW";
+    return L"-";
 }
 
 } // namespace vcl

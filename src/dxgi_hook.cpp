@@ -186,6 +186,7 @@ bool GetIniWriteTime(FILETIME& outFt) {
 void ApplyConfig(Config cfg) {
     g_config = std::move(cfg);
     Input::SetHotkeys(g_config);
+    MenuBridge::ApplyLimits(g_config);
 }
 
 void PollIniHotReload() {
@@ -215,11 +216,12 @@ void SetMenuOpen(bool open) {
     Input::SetUiOpen(open);
 }
 
-// F4 (keyboard, polled through the GetAsyncKeyState trampoline so it works even for games
-// that use RIDEV_NOLEGACY) or the pad chord (default RB + X) toggles the menu.
+// F8 (keyboard, polled through the GetAsyncKeyState trampoline so it works even for games
+// that use RIDEV_NOLEGACY) or the pad chord (default RB + X) toggles the menu. Alt held = ignored.
 void PollMenuToggle(bool focused, bool textInputActive) {
     const uint32_t vk = g_config.controls.keyToggleMenu;
-    const bool keyDown = focused && !textInputActive && vk != 0 && Input::RealKeyDown(vk);
+    const bool keyDown = focused && !textInputActive && vk != 0 && Input::RealKeyDown(vk) &&
+                         !Input::RealKeyDown(VK_MENU);
     const bool chord = Input::PollGlobalChords(g_config.controls, focused).toggleMenu;
     if ((keyDown && !g_prevMenuKey) || chord) {
         SetMenuOpen(!g_menuOpen);
@@ -440,6 +442,11 @@ bool InitializeRenderState(IDXGISwapChain3* swapChain, ID3D12Device* device) {
         Input::Install(g_gameHwnd);
         // First frame: the exe is fully unpacked now, so AOB scans see real code.
         MenuBridge::Initialize(g_moduleDir);
+        MenuBridge::ApplyStartupDefaults(g_config);
+        Menu::SetModuleDir(g_moduleDir);
+        if (g_config.startOpen) {
+            SetMenuOpen(true);
+        }
         g_inputInstalled = true;
     }
     g_initialized = true;
@@ -624,7 +631,7 @@ void OnPresent(IDXGISwapChain* pSwapChain, UINT Flags) {
             g_menuOpen && ImGui::GetCurrentContext() != nullptr && ImGui::GetIO().WantTextInput;
         PollMenuToggle(focused, textInputActive);
         // F6 flips free-fly while the menu is closed; the sticks / keys feed it only then.
-        if (g_noclipHotkey.Update(focused && Input::RealKeyDown(VK_F6), !g_menuOpen)) {
+        if (g_noclipHotkey.Update(focused && Input::RealKeyDown(g_config.controls.keyNoclip), !g_menuOpen)) {
             MenuBridge::ToggleNoclip();
         }
         const bool flying = focused && !g_menuOpen && MenuBridge::GetToggles().noclip;

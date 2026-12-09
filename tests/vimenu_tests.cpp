@@ -314,6 +314,31 @@ struct MockWorld {
     int bloodCalls = 0;
     int wetCalls = 0;
     int flipCalls = 0;
+    // God Mode stat locks.
+    int healthSets = 0;
+    int armourSets = 0;
+    int staminaRestores = 0;
+    bool infStamina = false;
+    bool otherInfStamina = false;
+    bool breathOn = false;
+    float specialMeter = 0.0f;
+    // Spawn-inside, weapons, weather.
+    bool vehExists = false;
+    int warpCalls = 0;
+    int seatCalls = 0;
+    bool hasWeapons = false;
+    int removeTypeCalls = 0;
+    uint32_t equippedWeapon = 0u;
+    uint32_t weatherHash = 0u;
+    bool weatherNow = false;
+    bool weatherPersist = false;
+    // Sprint / super jump.
+    bool jumping = false;
+    float moveRate = 1.0f;
+    float otherMoveRate = 1.0f;
+    int moveRateCalls = 0;
+    int scriptedMultCalls = 0;
+    int scriptedResets = 0;
     float lastForwardSpeed = -1.0f;
 };
 
@@ -368,7 +393,7 @@ vise_status_t VISE_CALL MockInvokeNative(void* user, uint64_t hash, vise_native_
             }
             return VISE_OK;
         case N::ENTITY::DOES_ENTITY_EXIST:
-            ReturnBool(ctx, (h.lo == m->pedHandle.lo && m->playerValid) || (isVeh && m->inVehicle) ||
+            ReturnBool(ctx, (h.lo == m->pedHandle.lo && m->playerValid) || (isVeh && (m->inVehicle || m->vehExists)) ||
                                 (m->otherPed.valid() && h.lo == m->otherPed.lo));
             return VISE_OK;
         case N::ENTITY::GET_ENTITY_COORDS:
@@ -424,7 +449,58 @@ vise_status_t VISE_CALL MockInvokeNative(void* user, uint64_t hash, vise_native_
         case N::PED::SET_PED_CONFIG_FLAG:
             if (static_cast<int32_t>(ctx->args[2]) == 32) {
                 m->windscreenFlag = ctx->args[3] != 0u;
+            } else if (static_cast<int32_t>(ctx->args[2]) == 540) {
+                (m->otherPed.valid() && h.lo == m->otherPed.lo ? m->otherInfStamina : m->infStamina) =
+                    ctx->args[3] != 0u;
             }
+            return VISE_OK;
+        case N::TASK::TASK_WARP_PED_INTO_VEHICLE:
+            ++m->warpCalls;
+            return VISE_OK;
+        case N::PED::SET_PED_INTO_VEHICLE:
+            ++m->seatCalls;
+            return VISE_OK;
+        case N::WEAPON::HAS_PED_GOT_WEAPON:
+            ReturnBool(ctx, m->hasWeapons);
+            return VISE_OK;
+        case N::WEAPON::_REMOVE_PED_WEAPONS_OF_TYPE:
+            ++m->removeTypeCalls;
+            return VISE_OK;
+        case N::WEAPON::SET_CURRENT_PED_WEAPON:
+            m->equippedWeapon = static_cast<uint32_t>(ctx->args[2]);
+            return VISE_OK;
+        case N::MISC::SET_WEATHER_TYPE:
+            m->weatherHash = static_cast<uint32_t>(ctx->args[0]);
+            m->weatherNow = ctx->args[1] != 0u;
+            m->weatherPersist = ctx->args[2] != 0u;
+            return VISE_OK;
+        case N::PED::IS_PED_JUMPING:
+            ReturnBool(ctx, m->jumping);
+            return VISE_OK;
+        case N::PED::SET_PED_MOVE_RATE_OVERRIDE:
+            (m->otherPed.valid() && h.lo == m->otherPed.lo ? m->otherMoveRate : m->moveRate) = ArgF(ctx->args[2]);
+            ++m->moveRateCalls;
+            return VISE_OK;
+        case N::PLAYER::_SET_SCRIPTED_PLAYER_MOVE_SPEED_MULTIPLIER:
+            ++m->scriptedMultCalls;
+            return VISE_OK;
+        case N::PLAYER::_RESET_SCRIPTED_PLAYER_MOVE_SPEED_MULTIPLIER:
+            ++m->scriptedResets;
+            return VISE_OK;
+        case N::ENTITY::SET_ENTITY_HEALTH:
+            ++m->healthSets;
+            return VISE_OK;
+        case N::PED::_FORCE_SET_PED_ARMOUR_ON_BODY_PART:
+            ++m->armourSets;
+            return VISE_OK;
+        case N::PED::_RESTORE_PED_STAMINA:
+            ++m->staminaRestores;
+            return VISE_OK;
+        case N::PLAYER::_PLAYER_SET_INFINITE_BREATH:
+            m->breathOn = ctx->args[1] != 0u;
+            return VISE_OK;
+        case N::PLAYER::_SET_PLAYER_SPECIAL_ABILITY_METER:
+            m->specialMeter = ArgF(ctx->args[1]);
             return VISE_OK;
         case N::MISC::SET_TIME_SCALE:
             m->timeScale = ArgF(ctx->args[0]);
@@ -563,7 +639,32 @@ void TestSandbox() {
         CHECK(sb.Snapshot().playerValid && Near3(sb.Snapshot().pos, 10.0f, 20.0f, 30.0f));
     }
 
-    // Super jump: one impulse per jump (rising edge), then a cooldown.
+    // Sprint speed: re-sent every tick (ped move rate + scripted multiplier), reset once when off,
+    // and handed to a switched-to character.
+    {
+        MockWorld world{};
+        const vise_host_api_v1 host = MakeMockHost(world);
+        vc::Sandbox sb;
+        vc::SandboxToggles t{};
+        t.sprintMult = 2.5f;
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        CHECK(world.moveRateCalls == 2 && world.scriptedMultCalls == 2 && Near(world.moveRate, 2.5f));
+        world.otherPed = world.pedHandle;  // character switch
+        world.otherMoveRate = world.moveRate;
+        world.pedHandle = { 0xEEE555ULL, 0xFFF666ULL };
+        world.moveRate = 1.0f;
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        CHECK(Near(world.otherMoveRate, 1.0f) && Near(world.moveRate, 2.5f));
+        t.sprintMult = 1.0f;
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        CHECK(Near(world.moveRate, 1.0f) && world.scriptedResets == 1);
+        const int calls = world.moveRateCalls;
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        CHECK(world.moveRateCalls == calls && world.scriptedResets == 1);  // reset happens once
+    }
+
+    // Super jump: a jump starts a short window of per-tick upward velocity, then a cooldown.
     {
         MockWorld world{};
         const vise_host_api_v1 host = MakeMockHost(world);
@@ -572,28 +673,37 @@ void TestSandbox() {
         t.superJump = true;
         sb.Tick(&host, 0u, t, none, 0.016f);
         CHECK(world.setVelocityCalls == 0);
-        world.velocity = { 2.0f, 30.0f, 3.0f };  // jump takes off
+        world.jumping = true;  // takes off
+        world.velocity = { 2.0f, 30.0f, 3.0f };
         sb.Tick(&host, 0u, t, none, 0.016f);
         CHECK(world.setVelocityCalls == 1);
         CHECK(Near(world.lastSetVelocity.z, 14.5f) && Near(world.lastSetVelocity.x, 2.7f) &&
               Near(world.lastSetVelocity.y, 22.0f));
-        sb.Tick(&host, 0u, t, none, 0.016f);  // still rising: no second impulse
-        world.velocity = {};
+        world.velocity = { 2.0f, 5.0f, 1.0f };  // the jump animation pulled the velocity back down
         sb.Tick(&host, 0u, t, none, 0.016f);
-        world.velocity = { 0.0f, 0.0f, 3.0f };  // new jump inside the cooldown
-        sb.Tick(&host, 0u, t, none, 0.016f);
-        CHECK(world.setVelocityCalls == 1);
+        CHECK(world.setVelocityCalls == 2 && Near(world.lastSetVelocity.z, 14.5f) && Near(world.lastSetVelocity.x, 2.0f));
+        sb.Tick(&host, 0u, t, none, 0.3f);  // window over, no new edge
+        CHECK(world.setVelocityCalls == 2);
+        world.jumping = false;
         world.velocity = {};
+        sb.Tick(&host, 0u, t, none, 1.0f);
+        world.jumping = true;  // second jump after the cooldown
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        CHECK(world.setVelocityCalls == 3);
+        world.jumping = false;  // velocity-edge fallback when the jump query reports nothing
         sb.Tick(&host, 0u, t, none, 1.0f);
         world.velocity = { 0.0f, 0.0f, 3.0f };
         sb.Tick(&host, 0u, t, none, 0.016f);
-        CHECK(world.setVelocityCalls == 2);
+        CHECK(world.setVelocityCalls == 4);
+        t.superJump = false;  // turning it off stops the boost immediately
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        CHECK(world.setVelocityCalls == 4);
+        t.superJump = true;
+        world.velocity = {};
         world.inVehicle = true;  // never in a vehicle
-        world.velocity = {};
+        world.jumping = true;
         sb.Tick(&host, 0u, t, none, 1.0f);
-        world.velocity = { 0.0f, 0.0f, 3.0f };
-        sb.Tick(&host, 0u, t, none, 0.016f);
-        CHECK(world.setVelocityCalls == 2);
+        CHECK(world.setVelocityCalls == 4);
     }
 
     // Vehicle spawn: unknown models are refused; a missing engine spawner fails soft.
@@ -703,8 +813,10 @@ void TestConfig() {
     const vc::Config d{};
     CHECK(std::filesystem::exists(vc::GetIniPath(dir)) && vc::GetIniPath(dir).filename() == L"VImenu.ini");
     CHECK(Near(c.menuScale, 1.20f) && Near(c.menuScale, d.menuScale));
-    // F4 alone on the keyboard; RB + X on the pad.
-    CHECK(c.controls.keyToggleMenu == VK_F4 && c.controls.padChordMod == 0x0200 && c.controls.padToggleMenu == 0x4000);
+    // F8 toggles the menu, F6 noclip; RB + X on the pad.
+    CHECK(c.controls.keyToggleMenu == VK_F8 && c.controls.keyNoclip == VK_F6 && c.controls.padChordMod == 0x0200 &&
+          c.controls.padToggleMenu == 0x4000);
+    CHECK(c == d);  // a freshly written INI loads back as the defaults
 
     WritePrivateProfileStringW(L"hud", L"menu_scale", L"9.0", vc::GetIniPath(dir).c_str());
     CHECK(Near(vc::LoadOrCreateConfig(dir).menuScale, 1.75f));
@@ -717,6 +829,67 @@ void TestConfig() {
     const vc::Config reloaded = vc::LoadOrCreateConfig(dir);
     CHECK(reloaded.controls.keyToggleMenu == VK_F6 && reloaded.controls.padChordMod == 0x0100 &&
           reloaded.controls.padToggleMenu == 0x2000);
+
+    // Every Settings field survives a save / load round trip.
+    {
+        const std::filesystem::path dir2 = TempDir(L"vimenu_tests_cfg");
+        vc::Config s{};
+        s.menuScale = 1.15f;
+        s.opacityPct = 70;
+        s.visibleRows = 12;
+        s.position = 3;
+        s.offsetX = -40;
+        s.offsetY = 90;
+        s.showBanner = false;
+        s.showFooter = false;
+        s.controls.keyToggleMenu = VK_F9;
+        s.controls.keyNoclip = 'N';
+        vc::ApplyPadCombo(s.controls, 1);
+        vc::ApplyThemePreset(s.theme, 1);
+        s.theme.primary[1] = 15;  // a tweaked channel makes the theme Custom
+        s.theme.preset = vc::kThemeCustom;
+        s.startOpen = true;
+        s.startGodMode = true;
+        s.spawnInside = false;
+        s.despawnPrevious = false;
+        s.noclipSpeed = 2.5f;
+        s.sprintMax = 2.5f;
+        CHECK(vc::SaveConfig(dir2, s));
+        const vc::Config back = vc::LoadOrCreateConfig(dir2);
+        CHECK(back == s);
+        CHECK(vc::PadComboIndex(back.controls) == 1);
+        // The saved key carries a human-readable label next to its VK code.
+        CHECK(vc::ReadIniString(vc::GetIniPath(dir2).wstring(), L"controls", L"key_toggle_menu") == L"0x78");
+        wchar_t raw[64]{};
+        GetPrivateProfileStringW(L"controls", L"key_toggle_menu", L"", raw, 64, vc::GetIniPath(dir2).c_str());
+        CHECK(std::wstring(raw).find(L"F9") != std::wstring::npos);
+
+        // Out-of-range values clamp instead of breaking the overlay.
+        WritePrivateProfileStringW(L"hud", L"opacity", L"5", vc::GetIniPath(dir2).c_str());
+        WritePrivateProfileStringW(L"hud", L"visible_rows", L"99", vc::GetIniPath(dir2).c_str());
+        WritePrivateProfileStringW(L"theme", L"primary", L"300,1,2", vc::GetIniPath(dir2).c_str());
+        const vc::Config clamped = vc::LoadOrCreateConfig(dir2);
+        CHECK(clamped.opacityPct == vc::kOpacityMin && clamped.visibleRows == vc::kRowsMax);
+        CHECK(clamped.theme.primary[0] == 255 && clamped.theme.primary[1] == 42);  // malformed colour -> default
+
+        // Presets: a named preset copies its colours, Custom keeps the current ones.
+        vc::ThemeConfig th{};
+        vc::ApplyThemePreset(th, 2);
+        CHECK(th.preset == 2 && th.primary[2] == 235);
+        th.primary[0] = 7;
+        vc::ApplyThemePreset(th, vc::kThemeCustom);
+        CHECK(th.primary[0] == 7);
+        CHECK(vc::PadComboIndex(vc::ControlsConfig{}) == 0);
+        vc::ControlsConfig off{};
+        vc::ApplyPadCombo(off, 3);
+        CHECK(off.padChordMod == 0 && off.padToggleMenu == 0 && vc::PadComboIndex(off) == 3);
+
+        // The launcher's SETTINGS card reads straight from the config.
+        const auto rows = vc::SettingsSummary(s);
+        CHECK(rows.size() == 4 && rows[0].second == L"F9" && rows[1].second == L"N" &&
+              rows[2].second == L"LB + DPAD DOWN" && rows[3].second == L"Custom");
+        std::filesystem::remove_all(dir2);
+    }
 
     // Friendly VK / XInput display names
     CHECK(vc::FriendlyKeyName(VK_SPACE) == L"Space" &&
@@ -804,6 +977,15 @@ void TestProcessFilter() {
     CHECK(vcl::FilterProcesses(all, L"NOTEPAD", true).empty());
     CHECK(vcl::FilterProcesses(all, L"432", false) == std::vector<size_t>{ 4 });
     CHECK(vcl::FilterProcesses(all, L"432", true).empty());
+    // Active Processes list: apps only by default (DX12 first, shells/self out), show-all adds background exes.
+    CHECK(vcl::ListProcesses(all, false) == (std::vector<size_t>{ 7, 2, 3, 1 }));
+    CHECK(vcl::ListProcesses(all, true) == (std::vector<size_t>{ 7, 2, 3, 1, 4 }));
+    CHECK(vcl::IsSystemShellProcess(L"conhost.exe") && vcl::IsSystemShellProcess(L"WmiPrvSE.exe"));
+    all[4].is64Bit = false;  // 32-bit / inaccessible processes never appear, even in show-all mode
+    CHECK(vcl::FilterProcesses(all, L"432", false).empty());
+    CHECK(vcl::StateLabel(all[2]) == L"DX12" && vcl::StateLabel(all[1]) == L"WINDOW" && vcl::StateLabel(all[4]) == L"-");
+    all[2].vimenu = true;
+    CHECK(vcl::StateLabel(all[2]) == L"INJECTED");
 }
 
 void TestMenuNavTracker() {
@@ -910,6 +1092,19 @@ void TestMenuNavTracker() {
     CHECK(tr.Update(hw, 0.016f).tab == 0); // releasing the chord's RB is not a tab switch
     hw.padButtons = 0x2000u;
     CHECK(tr.Update(hw, 0.016f).back);     // a fresh press works
+
+    // Backspace and Numpad 0 are Back; Esc is not (it always belongs to the game's pause menu).
+    CHECK(vc::IsBackVk(VK_BACK) && vc::IsBackVk(VK_NUMPAD0));
+    CHECK(!vc::IsBackVk(VK_ESCAPE) && !vc::IsBackVk(VK_RETURN));
+
+    // Alt guard: the toggle key is ignored while Alt is held, so Alt+F4 / Alt+F8 reach Windows.
+    CHECK(vc::ToggleKeyActive(VK_F8, VK_F8, false));
+    CHECK(!vc::ToggleKeyActive(VK_F8, VK_F8, true));
+    CHECK(!vc::ToggleKeyActive(VK_F8, VK_F4, false) && !vc::ToggleKeyActive(0, 0, false));
+
+    // Left/Right cycles categories only on rows that do not own the arrows (weather, steppers, sliders).
+    CHECK(vc::LeftRightCyclesTabs(false, false));
+    CHECK(!vc::LeftRightCyclesTabs(true, false) && !vc::LeftRightCyclesTabs(false, true));
 }
 
 void TestPadChordLatch() {
@@ -946,7 +1141,8 @@ void TestSandboxAdditions() {
     {
         const vc::SandboxToggles d{};
         CHECK(d.spawnInside && d.despawnPrevious);
-        CHECK(!d.noRagdoll && !d.noclip && !d.hornBoost && !d.explosiveAmmo);
+        CHECK(!d.noRagdoll && !d.noclip && !d.instantBrake && !d.explosiveAmmo);
+        CHECK(Near(d.sprintMax, 4.0f) && Near(d.noclipSpeed, 1.0f));
         CHECK(Near(d.timeScale, 1.0f) && Near(d.trafficDensity, 1.0f) && Near(d.pedDensity, 1.0f));
     }
 
@@ -1034,6 +1230,31 @@ void TestSandboxAdditions() {
         CHECK(world.otherCanRagdoll && !world.canRagdoll);
     }
 
+    // God Mode locks every stat each tick and hands the stamina flag to a switched-to character.
+    {
+        MockWorld world{};
+        const vise_host_api_v1 host = MakeMockHost(world);
+        vc::Sandbox sb;
+        vc::SandboxToggles t{};
+        t.invincible = true;
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        CHECK(world.healthSets == 1 && world.armourSets == vise::game::Ped::kArmourZoneCount);
+        CHECK(world.staminaRestores == 1 && world.infStamina && world.breathOn && Near(world.specialMeter, 1.0f));
+        sb.Tick(&host, 0u, t, none, 0.016f);  // re-applied on every tick
+        CHECK(world.healthSets == 2 && world.staminaRestores == 2);
+
+        world.otherPed = world.pedHandle;  // character switch
+        world.otherInfStamina = world.infStamina;
+        world.pedHandle = { 0xEEE555ULL, 0xFFF666ULL };
+        world.infStamina = false;
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        CHECK(world.infStamina && !world.otherInfStamina && world.healthSets == 3);
+
+        t.invincible = false;  // off: the flag and breath lock are released
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        CHECK(!world.infStamina && !world.breathOn && world.healthSets == 3);
+    }
+
     // Noclip: the entity is frozen without collision and moves along the camera; released when off.
     {
         MockWorld world{};
@@ -1081,22 +1302,92 @@ void TestSandboxAdditions() {
         CHECK(!std::isfinite(vc::NoclipStep(bad, north, fwd, 0.1f).x));  // untouched, never "repaired"
     }
 
-    // Horn boost: only while the horn is held in a vehicle.
+    // Instant brake: a toggle that holds the driven vehicle at 0 forward speed every tick until switched off.
     {
         MockWorld world{};
-        world.inVehicle = true;
         const vise_host_api_v1 host = MakeMockHost(world);
         vc::Sandbox sb;
         vc::SandboxToggles t{};
-        t.hornBoost = true;
-        sb.Tick(&host, 0u, t, none, 0.1f);
-        CHECK(world.setVelocityCalls == 0);
-        world.hornPressed = true;
-        sb.Tick(&host, 0u, t, none, 0.1f);
-        CHECK(world.setVelocityCalls == 1 && Near(world.lastSetVelocity.y, 4.5f));
-        t.hornBoost = false;
-        sb.Tick(&host, 0u, t, none, 0.1f);
-        CHECK(world.setVelocityCalls == 1);
+        t.instantBrake = true;
+        sb.Tick(&host, 0u, t, none, 0.016f);  // on foot: nothing to brake
+        CHECK(Near(world.lastForwardSpeed, -1.0f));
+        world.inVehicle = true;
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        CHECK(Near(world.lastForwardSpeed, 0.0f));
+        world.lastForwardSpeed = 9.0f;
+        sb.Tick(&host, 0u, t, none, 0.016f);  // clamped again on every tick
+        CHECK(Near(world.lastForwardSpeed, 0.0f));
+        t.instantBrake = false;
+        world.lastForwardSpeed = 9.0f;
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        CHECK(Near(world.lastForwardSpeed, 9.0f));
+    }
+
+    // Spawn Inside: the player is seated as driver and the seating is retried until the game reports them inside.
+    {
+        MockWorld world{};
+        const vise_host_api_v1 host = MakeMockHost(world);
+        vc::Sandbox sb;
+        sb.Tick(&host, 0u, {}, none, 0.016f);
+        world.vehExists = true;
+        sb.SeatPlayerIn(&host, world.vehHandle);
+        CHECK(world.warpCalls == 1 && sb.Snapshot().busy == false);  // busy is refreshed on the next tick
+        sb.Tick(&host, 0u, {}, none, 0.1f);
+        CHECK(sb.Snapshot().busy && world.seatCalls == 0);
+        sb.Tick(&host, 0u, {}, none, 0.2f);  // the warp task was not enough: seat the ped directly
+        CHECK(world.seatCalls == 1);
+        world.inVehicle = true;  // the game now agrees
+        sb.Tick(&host, 0u, {}, none, 0.1f);
+        sb.Tick(&host, 0u, {}, none, 0.1f);
+        CHECK(!sb.Snapshot().busy);
+        const int seated = world.seatCalls;
+        sb.Tick(&host, 0u, {}, none, 1.0f);
+        CHECK(world.seatCalls == seated);  // done: no more retries
+
+        // A vehicle that never accepts the player: give up after the timeout, with an honest status.
+        MockWorld stuck{};
+        const vise_host_api_v1 host2 = MakeMockHost(stuck);
+        vc::Sandbox sb2;
+        sb2.Tick(&host2, 0u, {}, none, 0.016f);
+        sb2.SeatPlayerIn(&host2, stuck.vehHandle);  // vehicle does not exist yet: nothing starts
+        CHECK(stuck.warpCalls == 0);
+        stuck.vehExists = true;
+        sb2.SeatPlayerIn(&host2, stuck.vehHandle);
+        for (int i = 0; i < 25; ++i) {
+            sb2.Tick(&host2, 0u, {}, none, 0.1f);
+        }
+        CHECK(!sb2.Snapshot().busy && sb2.Snapshot().status == "Spawned, but could not seat the player");
+    }
+
+    // Weather applies at once and persists (SET_WEATHER_TYPE replaces the legacy _NOW / _NOW_PERSIST natives).
+    {
+        MockWorld world{};
+        const vise_host_api_v1 host = MakeMockHost(world);
+        vc::Sandbox sb;
+        vc::SandboxCommand w = Cmd(vc::SandboxCmd::SetWeather);
+        w.a = 1;
+        sb.Tick(&host, 0u, {}, { w }, 0.016f);
+        CHECK(world.weatherHash == vc::kWeathers[1].hash && world.weatherNow && world.weatherPersist);
+        w.a = 99;  // out of range: unchanged
+        sb.Tick(&host, 0u, {}, { w }, 0.016f);
+        CHECK(world.weatherHash == vc::kWeathers[1].hash);
+    }
+
+    // Settings-driven limits: sprint max caps the multiplier, noclip speed scales free-fly, both clamp.
+    {
+        vc::SandboxToggles t{};
+        t.sprintMax = 2.0f;
+        t.sprintMult = 4.0f;
+        t.noclipSpeed = 99.0f;
+        vc::ClampToggles(t);
+        CHECK(Near(t.sprintMult, 2.0f) && Near(t.noclipSpeed, vc::kNoclipSpeedHi));
+        t.sprintMax = 0.1f;
+        vc::ClampToggles(t);
+        CHECK(Near(t.sprintMax, vc::kSprintMaxLo));
+        const vise::Vec3 north{ 0.0f, 1.0f, 0.0f };
+        const vc::NoclipInput fwd{ 1.0f, 0.0f, 0.0f, false };
+        CHECK(Near(vc::NoclipStep({}, north, fwd, 0.1f, 2.0f).y, vc::kNoclipSpeed * 2.0f * 0.1f));
+        CHECK(Near(vc::NoclipStep({}, north, fwd, 0.1f).y, vc::kNoclipSpeed * 0.1f));
     }
 
     // Explosive ammo is a persistent flag sent on change only.
@@ -1121,7 +1412,12 @@ void TestSandboxAdditions() {
         sb.Tick(&host, 0u, {}, { Cmd(vc::SandboxCmd::CleanPlayer) }, 0.016f);
         CHECK(world.bloodCalls == 1 && world.wetCalls == 1);
         sb.Tick(&host, 0u, {}, { Cmd(vc::SandboxCmd::RemoveAllWeapons) }, 0.016f);
-        CHECK(world.removeWeaponsCalls == 1);
+        CHECK(world.removeWeaponsCalls == 1 && world.removeTypeCalls == 0 && world.equippedWeapon == 0xA2719263u);
+        world.hasWeapons = true;  // anything the bulk removal leaves behind is removed one by one
+        world.equippedWeapon = 0u;
+        sb.Tick(&host, 0u, {}, { Cmd(vc::SandboxCmd::RemoveAllWeapons) }, 0.016f);
+        CHECK(world.removeWeaponsCalls == 2 && world.removeTypeCalls > 0 && world.equippedWeapon == 0xA2719263u);
+        world.hasWeapons = false;
         vc::SandboxCommand mode = Cmd(vc::SandboxCmd::SetTargetingMode);
         mode.a = 2;
         sb.Tick(&host, 0u, {}, { mode }, 0.016f);
@@ -1141,8 +1437,8 @@ void TestSandboxAdditions() {
         sb.Tick(&host, 0u, {}, { Cmd(vc::SandboxCmd::FlipVehicle) }, 0.016f);
         CHECK(world.flipCalls == 0 && sb.Snapshot().status == "Get in a vehicle first");
         world.inVehicle = true;
-        sb.Tick(&host, 0u, {}, { Cmd(vc::SandboxCmd::FlipVehicle), Cmd(vc::SandboxCmd::BrakeVehicle) }, 0.016f);
-        CHECK(world.flipCalls == 1 && Near(world.lastForwardSpeed, 0.0f));
+        sb.Tick(&host, 0u, {}, { Cmd(vc::SandboxCmd::FlipVehicle) }, 0.016f);
+        CHECK(world.flipCalls == 1);
         world.inVehicle = false;
 
         // Nudges move the player 5 m forward (+Y in the mock) or up.

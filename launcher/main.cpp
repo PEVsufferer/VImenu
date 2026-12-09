@@ -215,6 +215,13 @@ struct ControlRow {
 constexpr ControlRow kControlRows[] = {
     { L"Toggle Menu",    &vc::ControlsConfig::keyToggleMenu, &vc::ControlsConfig::padToggleMenu, true,  nullptr },
     { L"Chord Modifier", nullptr,                            &vc::ControlsConfig::padChordMod,   false, nullptr },
+    { L"Noclip Toggle",  &vc::ControlsConfig::keyNoclip,     nullptr,                            false, nullptr },
+};
+
+struct LogLine {
+    std::wstring tag;
+    std::wstring text;
+    std::wstring time;  // HH:MM:SS
 };
 
 struct Mouse {
@@ -237,6 +244,7 @@ struct App {
     std::wstring dllPath;
     fs::path moduleDir;
     vc::ControlsConfig controls{};
+    vc::Config cfg{};  // VImenu.ini as last read; feeds the SETTINGS card
     bool showControls = false;
     CaptureKind captureKind = CaptureKind::None;
     int captureRow = -1;
@@ -247,15 +255,15 @@ struct App {
 
     std::vector<vcl::ProcessInfo> procs;
     bool procBusy = false;
-    bool procLoaded = false;
     DWORD selectedPid = 0;
     float listScroll = 0.0f;
     bool autoAttach = false;
+    bool showAll = false;      // list every accessible 64-bit process, not just DX12
     std::unordered_set<DWORD> autoAttachedPids;
 
     std::vector<vcl::Target> targets;  // saved games, most recent first
     fs::path targetsIni;
-    std::deque<std::pair<std::wstring, std::wstring>> log;  // [TAG] text, newest last
+    std::deque<LogLine> log;  // newest last
     bool waitLogged = false;
     std::vector<std::function<void()>> actions;
 };
@@ -266,17 +274,21 @@ float Scale() {
 }
 
 void Log(const wchar_t* tag, std::wstring text) {
-    if (!g.log.empty() && g.log.back().second == text) {
+    if (!g.log.empty() && g.log.back().text == text) {
         return;
     }
-    g.log.emplace_back(tag, std::move(text));
-    while (g.log.size() > 4) {
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    wchar_t now[16]{};
+    swprintf_s(now, L"%02u:%02u:%02u", st.wHour, st.wMinute, st.wSecond);
+    g.log.push_back({ tag, std::move(text), now });
+    while (g.log.size() > 100) {
         g.log.pop_front();
     }
 }
 
 void SetStatus(std::wstring text, Tone tone) {
-    constexpr const wchar_t* kTags[] = { L"INFO", L"DONE", L"WARN", L"FAIL" };
+    constexpr const wchar_t* kTags[] = { L"INFO", L"OK", L"WARN", L"ERR" };
     Log(kTags[static_cast<int>(tone)], std::move(text));
 }
 
@@ -403,16 +415,17 @@ void RefreshProcesses() {
     }).detach();
 }
 
-const vcl::ProcessInfo* FindSelectedProcess(const std::vector<size_t>& dx12Rows) {
-    for (const size_t idx : dx12Rows) {
+std::vector<size_t> VisibleRows() {
+    return vcl::ListProcesses(g.procs, g.showAll);
+}
+
+const vcl::ProcessInfo* FindSelectedProcess(const std::vector<size_t>& rows) {
+    for (const size_t idx : rows) {
         if (g.procs[idx].pid == g.selectedPid) {
             return &g.procs[idx];
         }
     }
-    if (!dx12Rows.empty()) {
-        return &g.procs[dx12Rows[0]];
-    }
-    return nullptr;
+    return nullptr;  // nothing selected (or it vanished / is filtered out)
 }
 
 void InjectIntoSelected(DWORD pid, const std::wstring& name) {
@@ -737,8 +750,8 @@ void Paint() {
     g.hand = false;
 
     vcl::ui::Canvas& c = g.canvas;
-    const std::vector<size_t> dx12Rows = vcl::FilterProcesses(g.procs, L"", true);
-    const vcl::ProcessInfo* selProc = FindSelectedProcess(dx12Rows);
+    const std::vector<size_t> rows = VisibleRows();
+    const vcl::ProcessInfo* selProc = FindSelectedProcess(rows);
     g.selectedPid = selProc ? selProc->pid : 0;
     const bool asiOk = FileExists(g.dllPath);
 
@@ -767,7 +780,7 @@ void Paint() {
         std::wstring target = L"None - click to choose";
         D2D1_COLOR_F targetCol = col::Faint;
         if (selProc) {
-            target = selProc->name;
+            target = selProc->name + L" (" + std::to_wstring(selProc->pid) + L")";
             targetCol = col::Text;
         } else if (!g.targets.empty()) {
             target = fs::path(g.targets.front().path).filename().wstring();
@@ -799,24 +812,8 @@ void Paint() {
                 c.Line(fx, by + blockH - 2.0f, fx + fw, by + blockH - 2.0f, col::Border, 1.0f);
             }
         }
-        if (dx12Rows.size() > 1) {
-            size_t at = 0;
-            for (size_t k = 0; k < dx12Rows.size(); ++k) {
-                at = (g.procs[dx12Rows[k]].pid == g.selectedPid) ? k : at;
-            }
-            c.Text(L"(" + std::to_wstring(at + 1) + L"/" + std::to_wstring(dx12Rows.size()) + L") click to switch",
-                   Rect(fx, left.top + 12.0f + 2.0f, fw, 18.0f), Font::Small, col::Faint, DWRITE_TEXT_ALIGNMENT_TRAILING);
-        }
-        if (TakeClick(left)) {
-            if (dx12Rows.size() > 1) {  // cycle through running DX12 games
-                size_t at = 0;
-                for (size_t k = 0; k < dx12Rows.size(); ++k) {
-                    at = (g.procs[dx12Rows[k]].pid == g.selectedPid) ? k : at;
-                }
-                g.selectedPid = g.procs[dx12Rows[(at + 1) % dx12Rows.size()]].pid;
-            } else if (!selProc) {
-                Defer([] { (void)ChooseGame(); });
-            }
+        if (TakeClick(left) && !selProc) {
+            Defer([] { (void)ChooseGame(); });
         }
 
         // --- Right column: inject, launch, auto-inject.
@@ -846,26 +843,123 @@ void Paint() {
                 Log(L"INFO", L"Auto-inject off");
             }
         }
-        y += topH + 16.0f;
+        y += topH + 12.0f;
 
-        // --- Bottom row: log + settings.
-        const float bottomH = std::max(96.0f, H - y - kPad);
+        // --- Active Processes: the centrepiece. Click selects, double-click injects.
+        constexpr float kLogH = 168.0f;
+        constexpr float kRowH = 28.0f;
+        constexpr float kHdrH = 26.0f;
+        const D2D1_RECT_F panel = Rect(kPad, y, W - kPad * 2.0f, std::max(130.0f, H - y - kPad - kLogH - 12.0f));
+        c.Fill(panel, col::Input, 8.0f);
+        c.Stroke(panel, col::Border, 8.0f, 1.5f);
+        c.Text(L"ACTIVE PROCESSES (" + std::to_wstring(rows.size()) + L")",
+               Rect(panel.left + 14.0f, panel.top + 7.0f, 300.0f, 24.0f), Font::Label, col::Muted);
+        const D2D1_RECT_F tog = Rect(panel.right - 14.0f - 46.0f, panel.top + 7.0f, 46.0f, 24.0f);
+        const D2D1_RECT_F showLbl = Rect(tog.left - 188.0f, tog.top, 178.0f, 24.0f);
+        c.Text(L"SHOW ALL PROCESSES", showLbl, Font::Label, col::Muted, DWRITE_TEXT_ALIGNMENT_TRAILING);
+        if (ToggleSwitch(tog, g.showAll)) {
+            g.showAll = !g.showAll;
+            g.listScroll = 0.0f;
+        }
+        if (SecondaryButton(Rect(showLbl.left - 12.0f - 84.0f, tog.top - 1.0f, 84.0f, 26.0f), L"REFRESH", !g.procBusy)) {
+            Defer(RefreshProcesses);
+        }
+
+        const D2D1_RECT_F hdr = Rect(panel.left + 2.0f, panel.top + 38.0f, panel.right - panel.left - 4.0f, kHdrH);
+        c.Fill(hdr, col::Card);
+        c.Line(hdr.left, hdr.bottom, hdr.right, hdr.bottom, col::Border);
+        const D2D1_RECT_F body = D2D1::RectF(panel.left + 2.0f, hdr.bottom + 1.0f, panel.right - 2.0f, panel.bottom - 4.0f);
+        const float bodyH = body.bottom - body.top;
+        const float contentH = static_cast<float>(rows.size()) * kRowH;
+        const float maxScroll = std::max(0.0f, contentH - bodyH);
+        if (g.mouse.wheel != 0.0f && Hot(body)) {
+            g.listScroll -= g.mouse.wheel;
+            g.mouse.wheel = 0.0f;
+        }
+        g.listScroll = std::clamp(g.listScroll, 0.0f, maxScroll);
+        const float rowW = body.right - body.left - (maxScroll > 0.0f ? 14.0f : 4.0f);
+        const float nameX = 12.0f;
+        const float pidX = rowW * 0.30f;
+        const float stateX = rowW * 0.40f;
+        const float winX = rowW * 0.55f;
+        for (const auto& [label, x] : { std::pair{ L"PROCESS", nameX }, std::pair{ L"PID", pidX },
+                                        std::pair{ L"STATE", stateX }, std::pair{ L"WINDOW", winX } }) {
+            c.Text(label, Rect(body.left + 2.0f + x, hdr.top, 160.0f, kHdrH), Font::Badge, col::Cyan);
+        }
+
+        c.PushClip(body);
+        g.hitClip = body;
+        if (rows.empty()) {
+            c.Text(L"No matching processes - waiting for a game to start...",
+                   Rect(body.left + 14.0f, body.top + 6.0f, rowW, kRowH), Font::Small, col::Faint);
+        }
+        for (size_t i = 0; i < rows.size(); ++i) {
+            const float ry = body.top + static_cast<float>(i) * kRowH - g.listScroll;
+            if (ry + kRowH < body.top || ry > body.bottom) {
+                continue;
+            }
+            const vcl::ProcessInfo& p = g.procs[rows[i]];
+            const D2D1_RECT_F rr = Rect(body.left + 2.0f, ry, rowW, kRowH);
+            const bool hot = Hot(rr);
+            const bool sel = p.pid == g.selectedPid;
+            g.hand = g.hand || hot;
+            if (sel) {
+                c.Fill(rr, D2D1_COLOR_F{ col::Accent.r, col::Accent.g, col::Accent.b, 0.20f }, 4.0f);
+                c.Fill(Rect(rr.left, rr.top + 3.0f, 3.0f, kRowH - 6.0f), col::Accent, 1.5f);
+            } else if (hot) {
+                c.Fill(rr, col::Hover, 4.0f);
+            } else if ((i & 1) == 1) {
+                c.Fill(rr, Hex(0x1E1434, 0.65f), 4.0f);  // subtle stripe
+            }
+            const float x0 = rr.left;
+            c.Text(p.name, Rect(x0 + nameX, rr.top, pidX - nameX - 8.0f, kRowH), Font::Body, col::Text);
+            c.Text(std::to_wstring(p.pid), Rect(x0 + pidX, rr.top, stateX - pidX - 8.0f, kRowH), Font::Small, col::Muted);
+            const D2D1_COLOR_F stateCol = p.vimenu ? col::Cyan : (p.d3d12 ? col::Green : (p.windowed ? col::Muted : col::Faint));
+            c.Text(vcl::StateLabel(p), Rect(x0 + stateX, rr.top, winX - stateX - 8.0f, kRowH), Font::Badge, stateCol);
+            c.Text(p.title, Rect(x0 + winX, rr.top, rowW - winX - 8.0f, kRowH), Font::Small, col::Muted);
+            if (hot && g.mouse.dbl && asiOk && !p.vimenu) {
+                g.selectedPid = p.pid;
+                g.mouse.dbl = false;
+                const DWORD pid = p.pid;
+                const std::wstring name = p.name;
+                Defer([pid, name] { InjectIntoSelected(pid, name); });
+            } else if (TakeClick(rr)) {
+                g.selectedPid = p.pid;
+                InvalidateRect(g.hwnd, nullptr, FALSE);  // refresh the TARGET card with the new pick
+            }
+        }
+        c.PopClip();
+        g.hitClip = D2D1::RectF(0.0f, 0.0f, W, H);
+        if (maxScroll > 0.0f) {
+            const float thumbH = std::max(24.0f, bodyH * bodyH / contentH);
+            const float thumbY = body.top + (bodyH - thumbH) * (g.listScroll / maxScroll);
+            c.Fill(Rect(body.right - 8.0f, body.top, 4.0f, bodyH), col::Card, 2.0f);
+            c.Fill(Rect(body.right - 8.0f, thumbY, 4.0f, thumbH), col::Violet, 2.0f);
+        }
+        y += panel.bottom - panel.top + 12.0f;
+
+        // --- Bottom row: activity log + settings summary.
         const float logW = (W - kPad * 3.0f) * 0.6f;
-        const D2D1_RECT_F logR = Rect(kPad, y, logW, bottomH);
+        const D2D1_RECT_F logR = Rect(kPad, y, logW, kLogH);
         c.Fill(logR, col::Input, 8.0f);
         c.Stroke(logR, col::Border, 8.0f, 1.5f);
+        c.Text(L"ACTIVITY LOG", Rect(logR.left + 14.0f, logR.top + 8.0f, 160.0f, 20.0f), Font::Label, col::Muted);
         c.PushClip(logR);
-        float ly = logR.top + 10.0f;
-        for (const auto& [tag, text] : g.log) {
-            const std::wstring t = L"[" + tag + L"]";
-            const D2D1_COLOR_F tagCol = tag == L"FAIL" ? col::Red : (tag == L"WARN" ? col::Amber : col::Cyan);
-            c.Text(t, Rect(logR.left + 14.0f, ly, 60.0f, 19.0f), Font::Mono, tagCol);
-            c.Text(text, Rect(logR.left + 72.0f, ly, logW - 86.0f, 19.0f), Font::Mono, col::Muted);
-            ly += 20.0f;
+        constexpr float kLineH = 21.0f;
+        const size_t fit = static_cast<size_t>(std::max(1.0f, (kLogH - 40.0f) / kLineH));
+        float ly = logR.top + 34.0f;
+        for (size_t i = g.log.size() > fit ? g.log.size() - fit : 0; i < g.log.size(); ++i) {
+            const LogLine& l = g.log[i];
+            const D2D1_COLOR_F tagCol = l.tag == L"ERR" ? col::Red : l.tag == L"WARN" ? col::Amber
+                                        : l.tag == L"OK" ? col::Green : l.tag == L"HOOK" ? col::Violet : col::Cyan;
+            c.Text(l.time, Rect(logR.left + 14.0f, ly, 64.0f, kLineH), Font::Mono, col::Faint);
+            c.Text(L"[" + l.tag + L"]", Rect(logR.left + 84.0f, ly, 62.0f, kLineH), Font::Mono, tagCol);
+            c.Text(l.text, Rect(logR.left + 150.0f, ly, logW - 164.0f, kLineH), Font::Mono, col::Muted);
+            ly += kLineH;
         }
         c.PopClip();
 
-        const D2D1_RECT_F setR = Rect(kPad * 2.0f + logW, y, W - kPad * 3.0f - logW, bottomH);
+        const D2D1_RECT_F setR = Rect(kPad * 2.0f + logW, y, W - kPad * 3.0f - logW, kLogH);
         const bool setHot = Hot(setR);
         g.hand = g.hand || setHot;
         c.Fill(setR, col::Input, 8.0f);
@@ -873,17 +967,14 @@ void Paint() {
         c.Text(L"SETTINGS", Rect(setR.left + 14.0f, setR.top + 8.0f, 120.0f, 20.0f), Font::Label, col::Muted);
         c.Text(L"EDIT >", Rect(setR.right - 80.0f, setR.top + 8.0f, 66.0f, 20.0f), Font::Label,
                setHot ? col::CyanHover : col::Cyan, DWRITE_TEXT_ALIGNMENT_TRAILING);
-        const std::wstring hotkey = vc::FriendlyKeyName(g.controls.keyToggleMenu) + L" / " +
-                                    vc::FriendlyPadName(g.controls.padChordMod) + L"+" +
-                                    vc::FriendlyPadName(g.controls.padToggleMenu);
-        const std::pair<const wchar_t*, std::wstring> rows[] = { { L"Hotkey:", hotkey },
-                                                                  { L"Config:", L"VImenu.ini" },
-                                                                  { L"Waypoints:", L"VImenuWaypoints.ini" } };
-        float sy = setR.top + 32.0f;
-        for (const auto& [k, v] : rows) {
-            c.Text(k, Rect(setR.left + 14.0f, sy, 80.0f, 19.0f), Font::Small, col::Muted);
-            c.Text(v, Rect(setR.left + 96.0f, sy, setR.right - setR.left - 106.0f, 19.0f), Font::Small, col::Text);
-            sy += 20.0f;
+        auto info = vc::SettingsSummary(g.cfg);  // straight from VImenu.ini
+        info.emplace_back(L"Auto-inject:", g.autoAttach ? L"ON" : L"OFF");
+        info.emplace_back(L"Config:", L"VImenu.ini");
+        float sy = setR.top + 34.0f;
+        for (const auto& [k, v] : info) {
+            c.Text(k, Rect(setR.left + 14.0f, sy, 90.0f, kLineH), Font::Small, col::Muted);
+            c.Text(v, Rect(setR.left + 106.0f, sy, setR.right - setR.left - 116.0f, kLineH), Font::Small, col::Text);
+            sy += kLineH;
         }
         if (TakeClick(setR)) {
             g.showControls = true;
@@ -977,7 +1068,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         case WM_GETMINMAXINFO: {
             auto* mmi = reinterpret_cast<MINMAXINFO*>(l);
             mmi->ptMinTrackSize.x = static_cast<LONG>(860.0f * Scale());
-            mmi->ptMinTrackSize.y = static_cast<LONG>(420.0f * Scale());
+            mmi->ptMinTrackSize.y = static_cast<LONG>(620.0f * Scale());
             return 0;
         }
         case WM_MOUSEMOVE: {
@@ -1043,8 +1134,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
                 return 0;
             }
             if (msg == WM_KEYDOWN && !g.showControls && w == VK_RETURN) {
-                const std::vector<size_t> dx12Rows = vcl::FilterProcesses(g.procs, L"", true);
-                if (const vcl::ProcessInfo* p = FindSelectedProcess(dx12Rows)) {
+                const std::vector<size_t> rows = VisibleRows();
+                if (const vcl::ProcessInfo* p = FindSelectedProcess(rows)) {
                     if (FileExists(g.dllPath) && !p->vimenu) {
                         InjectIntoSelected(p->pid, p->name);
                     } else if (p->vimenu) {
@@ -1062,6 +1153,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         case WM_TIMER:
             if (w == kProcTimer && !IsIconic(hwnd)) {
                 RefreshProcesses();
+                // Keep the SETTINGS card in step with VImenu.ini (the in-game menu rewrites it live).
+                g.cfg = vc::LoadOrCreateConfig(g.moduleDir);
+                if (g.captureKind == CaptureKind::None) {
+                    g.controls = g.cfg.controls;
+                }
             } else if (w == kPadCaptureTimer) {
                 PollPadCapture();
             }
@@ -1071,11 +1167,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
                 reinterpret_cast<std::vector<vcl::ProcessInfo>*>(l));
             g.procs = std::move(*result);
             g.procBusy = false;
-            g.procLoaded = true;
 
             const bool anyDx12 = !vcl::FilterProcesses(g.procs, L"", true).empty();
             if (!anyDx12 && !g.waitLogged) {
-                Log(L"WAIT", L"Waiting for process startup...");
+                Log(L"INFO", L"Waiting for process startup...");
                 g.waitLogged = true;
             } else if (anyDx12 && g.waitLogged) {
                 g.waitLogged = false;
@@ -1120,7 +1215,8 @@ int RunGui(HINSTANCE inst) {
 
     g.dllPath = vcl::DefaultDllPath();
     g.moduleDir = fs::path(g.dllPath).parent_path();
-    g.controls = vc::LoadOrCreateConfig(g.moduleDir).controls;
+    g.cfg = vc::LoadOrCreateConfig(g.moduleDir);
+    g.controls = g.cfg.controls;
     g.targetsIni = g.moduleDir / L"VImenuLauncher.ini";
     g.targets = vcl::LoadTargets(g.targetsIni);
     Log(L"INFO", L"VImenu Launcher v" VIMENU_VERSION_WSTRING L" initialized");
@@ -1146,7 +1242,7 @@ int RunGui(HINSTANCE inst) {
     const DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
     const HWND hwnd = CreateWindowExW(
         0, wc.lpszClassName, L"VImenu v" VIMENU_VERSION_WSTRING L" // Launcher & Injector", style, CW_USEDEFAULT,
-        CW_USEDEFAULT, static_cast<int>(900.0f * s), static_cast<int>(440.0f * s), nullptr, nullptr, inst, nullptr);
+        CW_USEDEFAULT, static_cast<int>(900.0f * s), static_cast<int>(720.0f * s), nullptr, nullptr, inst, nullptr);
     if (!hwnd) {
         return 1;
     }

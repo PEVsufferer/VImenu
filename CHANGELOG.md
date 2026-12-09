@@ -1,0 +1,39 @@
+# Changelog
+
+## v1.0.1
+
+### Added
+- **Settings tab** (sixth category): live "Press a key..." rebinding for the menu and noclip keys, controller combo
+  (`RB + X`, `LB + DPAD DOWN`, `RB + DPAD RIGHT`, disabled), theme presets (Synthwave Neon, Vice Sunset, Midnight Cyan,
+  Monochrome Carbon, Custom) with RGB accent steppers, overlay scale, background opacity, visible rows, position and
+  X/Y offsets, header banner and footer hint toggles, startup defaults (menu open, God Mode, spawn inside, despawn
+  previous), noclip base speed and sprint cap. Save / reload / reset actions; everything persists to `VImenu.ini`.
+- **God Mode** now also locks armour, stamina, breath and the special ability bar at maximum every tick, and re-applies
+  them when switching characters.
+- **Launcher:** Active Processes list with `PROCESS` / `PID` / `STATE` / `WINDOW` columns, striping, selection and hover
+  states, a scrollbar, a Refresh button and a SHOW ALL PROCESSES toggle (double-click a row to inject). Larger activity
+  log with timestamps and `[INFO]` / `[HOOK]` / `[OK]` / `[WARN]` / `[ERR]` tags. The SETTINGS card reads
+  `VImenu.ini` live (toggle key, noclip key, controller combo, theme, auto-inject).
+- Left / Right (and `Numpad 4` / `Numpad 6`) switch category on toggle and action rows; `Numpad 0` is a Back key.
+
+### Changed
+- Default menu key is now **`F8`** (was `F4`). It is ignored while `Alt` is held, so `Alt+F4` always reaches Windows.
+  Existing `VImenu.ini` files keep their current key.
+- **`Esc` belongs to the game again**: it is no longer a menu Back key and is no longer swallowed, so the pause menu
+  works normally. Back is `Backspace`, `Numpad 0` or controller `B`.
+- **Instant Brake** is a toggle: while on and driving, forward speed is held at 0 every tick.
+- **Remove All Weapons** strips everything (with a per-weapon fallback) and switches to unarmed.
+
+### Fixed
+- **Sprint Speed** is re-sent every tick together with the ped move-rate override, and reset cleanly when disabled.
+- **Super Jump** holds its upward velocity for a short window after each jump instead of a single, easily overwritten,
+  velocity set.
+- **Weather** (and Paint Preset) rows now cycle with Left / Right instead of switching category.
+- **Spawn Inside** keeps seating the player until the game reports them in the new vehicle (with a direct-seat
+  fallback and a timeout); the previous vehicle is only deleted once the player is out of it.
+
+### Removed
+- **Horn Boost** and **Add All Weapons**.
+
+## v1.0.0
+- Initial release: retro-synthwave single-player sandbox overlay and launcher.
