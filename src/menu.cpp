@@ -781,7 +781,7 @@ void Banner(ImDrawList* dl, ImVec2 a, ImVec2 b, float s, float roundTop) {
     ImGui::ShadeVertsLinearColorGradientKeepAlpha(dl, vtx0, dl->VtxBuffer.Size, tp, ImVec2(tp.x, tp.y + titleSize),
                                                   IM_COL32(255, 140, 228, 255), IM_COL32(214, 28, 148, 255));
 
-    // Centered white "v1.0.1 • SANDBOX" subtitle.
+    // Centered white "v1.0.2 • SANDBOX" subtitle.
     const float subSize = h * 0.145f;
     const char* sub = "v" VIMENU_VERSION_STRING " \xE2\x80\xA2 SANDBOX";
     const float sw = TextW(g_body, subSize, sub);

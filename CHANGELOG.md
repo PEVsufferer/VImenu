@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.0.2
+
+### Added
+- **Anti-Gravity quick toggle** on the main overlay and Player Options page (`SET_ENTITY_HAS_GRAVITY` / `SET_VEHICLE_GRAVITY`), restoring gravity cleanly on both the player ped and current vehicle when disabled.
+- **`README.md` visual showcase** with sanitized `docs/images/overlay.png` and `docs/images/launcher.png` screenshots and an opening overview.
+
+### Changed
+- **In-Game Overlay UI overhaul:** Refined the retro-synthwave sunset & palm-tree cityscape banner with rounded top corners and cyan-glowing `VImenu` cursive logo, updated the `[1/11]` index bar, `#C8209A` magenta highlight bar, `SETTINGS & BINDINGS` category, glowing green `ENABLED` / dark bordered `DISABLED` status pills, and dynamic footer key-hint bar.
+- **Launcher UI overhaul (`VImenuLauncher.exe`):** Switched to the `#12131E` dark navy/charcoal palette with a cyan-to-magenta neon gradient outer border, 3-button custom title bar, synthwave `V` palm-tree emblem, bright magenta/cyan action buttons, glowing cyan pill switches, `ACTIVE PROCESSES` table with magenta-outlined `REFRESH`, `LOG OUTPUT`, and `SETTINGS` card.
+
 ## v1.0.1
 
 ### Added
