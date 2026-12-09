@@ -1,6 +1,6 @@
 # VImenu — Single-Player Mod Menu & Sandbox Trainer
 
-**Take complete control of your sandbox.** **VImenu** is an all-in-one single-player mod menu and trainer packed with instant God Mode, super jump, anti-gravity vehicles, instant braking, full weapon loadouts, live weather & time control, and pinpoint teleportation.
+**VImenu** is an all-in-one single-player mod menu and trainer packed with instant God Mode, super jump, anti-gravity vehicles, instant braking, full weapon loadouts, live weather & time control, and pinpoint teleportation.
 
 Launch and inject in one click with the included **VImenu Launcher**, rebind any hotkey or customize the menu colors live in-game, and navigate effortlessly with keyboard, mouse, or controller.
 
