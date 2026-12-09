@@ -1,6 +1,8 @@
-# VImenu — Retro-Synthwave DirectX 12 Mod Menu & Trainer
+# VImenu — Single-Player Mod Menu & Sandbox Trainer
 
-**VImenu** is a lightweight, standalone **DirectX 12 mod menu and single-player sandbox trainer** (`VImenu.asi`) bundled with a custom **DLL injector and process launcher** (`VImenuLauncher.exe`). Built for offline single-player experimentation, it features a responsive retro-synthwave ImGui overlay with instant player cheats, vehicle spawning & anti-gravity, weapon loadouts, weather/time controls, teleportation, and live in-game hotkey and RGB theme customization—supporting keyboard, mouse, and XInput controllers out of the box.
+**Take complete control of your sandbox.** **VImenu** is an all-in-one single-player mod menu and trainer packed with instant God Mode, super jump, anti-gravity vehicles, instant braking, full weapon loadouts, live weather & time control, and pinpoint teleportation.
+
+Launch and inject in one click with the included **VImenu Launcher**, rebind any hotkey or customize the menu colors live in-game, and navigate effortlessly with keyboard, mouse, or controller.
 
 ### In-Game Overlay (`VImenu.asi`)
 ![VImenu In-Game Overlay](docs/images/overlay.png)
@@ -63,7 +65,11 @@ VImenu is for offline, single-player use only. It has no networking or multiplay
 
 VImenu is user-mode only. It opens no sockets and sends no telemetry, and the only files it writes are its two INI files.
 
-## Build
+## Technical Architecture & Building
+
+- **Overlay & Rendering:** `VImenu.asi` hooks DirectX 12 (`IDXGISwapChain::Present` / `ExecuteCommandLists` via MinHook) and renders its menu with Dear ImGui (`imgui_impl_dx12` + `imgui_impl_win32`), with full `DXGI_ERROR_DEVICE_REMOVED` resource recovery.
+- **Script & SDK Integration:** Gameplay actions run on the hooked script thread through a standalone native bridge and SEH fault guard (see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for details).
+- **Launcher:** `VImenuLauncher.exe` is a native Direct2D/DirectWrite GUI + CLI that injects `VImenu.asi` using standard Windows APIs (`OpenProcess`, `VirtualAllocEx`, `WriteProcessMemory`, `CreateRemoteThread` + `LoadLibraryW`).
 
 ```powershell
 cmake -B build -A x64
@@ -72,7 +78,7 @@ ctest --test-dir build -C Release --output-on-failure
 .\package_release.ps1
 ```
 
-`ctest` runs the unit tests and `name_scan`. `name_scan` fails if a proprietary name or a personal path appears in the sources or the built binaries.
+`ctest` runs the unit tests (`vimenu_tests`) and `name_scan`. `name_scan` fails if a proprietary name or a personal path appears in the sources or the built binaries.
 
 ## Credits & Licenses
 
