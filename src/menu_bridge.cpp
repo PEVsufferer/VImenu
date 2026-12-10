@@ -1,5 +1,7 @@
 #include "menu_bridge.h"
 
+#include "backend.h"
+
 #include <mutex>
 #include <utility>
 
@@ -17,11 +19,12 @@ SandboxSnapshot g_snapshot{};
 NoclipInput g_noclipIn{};
 
 Sandbox g_sandbox;  // script thread only
+IGameBackend* g_backend = nullptr;  // set once in Initialize, before any tick
 
 void VISE_CALL OnScriptTick(const vise_host_api_v1* host, float dtSeconds) {
     static uintptr_t s_imageBase = 0u;
     if (s_imageBase == 0u) {
-        s_imageBase = static_cast<uintptr_t>(rage::GetStatus().imageBase);
+        s_imageBase = static_cast<uintptr_t>(g_backend->Status().imageBase);
     }
     SandboxToggles toggles{};
     std::vector<SandboxCommand> cmds;
@@ -42,7 +45,8 @@ void VISE_CALL OnScriptTick(const vise_host_api_v1* host, float dtSeconds) {
 void Initialize(const std::filesystem::path& moduleDir) {
     g_waypointsPath = GetWaypointsPath(moduleDir);
     g_waypoints = LoadWaypoints(g_waypointsPath);
-    rage::Start(&OnScriptTick);
+    g_backend = &DetectRuntime();
+    g_backend->Start(&OnScriptTick);
 }
 
 void ApplyLimits(const Config& config) {
@@ -94,7 +98,11 @@ SandboxSnapshot GetSnapshot() {
 }
 
 rage::RuntimeStatus GetRuntimeStatus() {
-    return rage::GetStatus();
+    return g_backend ? g_backend->Status() : rage::RuntimeStatus{};
+}
+
+const char* RuntimeName() {
+    return g_backend ? g_backend->Name() : "Starting";
 }
 
 const std::vector<Waypoint>& SavedLocations() {
@@ -139,7 +147,9 @@ void TeleportToLocation(size_t index) {
 }
 
 void RestoreForProcessExit() {
-    rage::ShutdownForProcessExit();
+    if (g_backend) {
+        g_backend->ShutdownForProcessExit();
+    }
 }
 
 } // namespace vc::MenuBridge

@@ -29,28 +29,14 @@ jobs:
       - name: Package
         shell: pwsh
         run: |
-          $version = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "${{ github.sha }}".Substring(0, 8) }
-          # The test host (VImenuTestHost.exe) is deliberately not packaged.
-          $stage = "dist/VImenu"
-          New-Item -ItemType Directory -Force $stage | Out-Null
-          Copy-Item build/Release/VImenu.asi, build/Release/VImenuLauncher.exe, README.md, LICENSE $stage
-          $zip = "dist/VImenu-$version.zip"
-          Compress-Archive -Path "$stage/*" -DestinationPath $zip
-          # Standalone assets next to the zip (identical to the files inside it).
-          Copy-Item build/Release/VImenu.asi, build/Release/VImenuLauncher.exe dist
-          # sha256sum format
-          Get-ChildItem $zip, dist/VImenu.asi, dist/VImenuLauncher.exe | ForEach-Object {
-            "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
-          } | Set-Content -Encoding ascii dist/SHA256SUMS.txt
-          Get-Content dist/SHA256SUMS.txt
+          if ("${{ github.ref_type }}" -eq "tag") { ./package_release.ps1 -Version "${{ github.ref_name }}" }
+          else { ./package_release.ps1 }
 
       - uses: actions/upload-artifact@v4
         with:
           name: VImenu-${{ github.sha }}
           path: |
             dist/*.zip
-            dist/VImenu.asi
-            dist/VImenuLauncher.exe
             dist/SHA256SUMS.txt
 
       - name: Attest build provenance
@@ -60,8 +46,7 @@ jobs:
         with:
           subject-path: |
             dist/*.zip
-            dist/VImenuLauncher.exe
-            dist/VImenu.asi
+            build/Release/VImenu.asi
 
       - name: Publish release
         if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
@@ -76,6 +61,5 @@ jobs:
             Write-Host "Release $tag already exists; skipping creation."
             exit 0
           }
-          gh release create $tag (Get-ChildItem dist/*.zip).FullName `
-            dist/VImenu.asi dist/VImenuLauncher.exe dist/SHA256SUMS.txt `
+          gh release create $tag (Get-ChildItem dist/*.zip).FullName dist/SHA256SUMS.txt `
             --title "VImenu $tag" --generate-notes

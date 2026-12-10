@@ -1,5 +1,5 @@
 # Fails when a proprietary name or a personal user path appears in the project's own sources
-# or in the shipped binaries. Usage: cmake -DROOT=<repo> -DBINARIES=<a>|<b> -P name_scan.cmake
+# or in the shipped binaries. Usage: cmake -DROOT=<repo> -DBINARIES=<a>[|<b>...] -P name_scan.cmake
 # Each word is turned into a case-insensitive pattern, so this file never matches itself.
 
 set(words "g+ta" "grand the+ft" "rock+star" "leon+ida" "vice ci+ty" "jas+on" "luc+ia")
@@ -38,7 +38,7 @@ list(JOIN binPatterns "|" binRegex)
 
 set(hits "")
 file(GLOB_RECURSE sources
-    "${ROOT}/src/*" "${ROOT}/launcher/*" "${ROOT}/tests/*" "${ROOT}/assets/*.rc")
+    "${ROOT}/src/*" "${ROOT}/tests/*" "${ROOT}/assets/*.rc")
 foreach(f IN LISTS sources)
     file(STRINGS "${f}" found REGEX "${regex}")
     if(found)

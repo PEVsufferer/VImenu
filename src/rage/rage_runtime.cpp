@@ -1188,6 +1188,10 @@ void Start(ScriptTickCallback onTick) {
     std::thread(&BootstrapWorker).detach();
 }
 
+uint64_t FindImageBase() noexcept {
+    return static_cast<uint64_t>(FindMappedHostImage().value_or(0u));
+}
+
 bool IsReady() noexcept {
     return g_bridge.active.load(std::memory_order_acquire) &&
            !g_bridge.shuttingDown.load(std::memory_order_acquire);

@@ -385,10 +385,10 @@ void BuildSettingsRows(std::vector<RowDef>& rows, Config& cfg) {
     rows.push_back(Toggle("Show Footer Key Hints", cfg.showFooter, "Shows the key hint bar under the list."));
 
     // Startup & gameplay defaults
-    RowDef startOpen = Toggle("Start Menu Open on Inject", cfg.startOpen, "Opens the menu as soon as VImenu loads.");
+    RowDef startOpen = Toggle("Start Menu Open on Load", cfg.startOpen, "Opens the menu as soon as VImenu loads.");
     startOpen.dashedBefore = true;
     rows.push_back(std::move(startOpen));
-    rows.push_back(Toggle("Default God Mode on Inject", cfg.startGodMode, "God Mode starts enabled."));
+    rows.push_back(Toggle("Default God Mode on Load", cfg.startGodMode, "God Mode starts enabled."));
     rows.push_back(Toggle("Default Spawn Inside", cfg.spawnInside, "Spawn Inside Vehicle starts enabled."));
     rows.push_back(Toggle("Default Despawn Previous", cfg.despawnPrevious, "Despawn Previous starts enabled."));
     rows.push_back(FloatRow("Noclip Base Speed", cfg.noclipSpeed, kNoclipSpeedLo, kNoclipSpeedHi, 0.1f, "%.1fx",
@@ -412,6 +412,9 @@ void BuildSettingsRows(std::vector<RowDef>& rows, Config& cfg) {
                               cfg = Config{};
                               Notice("Defaults restored - Save to keep them");
                           }));
+    sectionStart(Value("Runtime", MenuBridge::RuntimeName(),
+                       "VISE: running through the VISE host. Standalone ASI: VImenu's own script hook.",
+                       [](const RowInput&) {}));
 }
 
 std::vector<RowDef> BuildRows(SandboxToggles& t, const SandboxSnapshot& snap) {
@@ -781,7 +784,7 @@ void Banner(ImDrawList* dl, ImVec2 a, ImVec2 b, float s, float roundTop) {
     ImGui::ShadeVertsLinearColorGradientKeepAlpha(dl, vtx0, dl->VtxBuffer.Size, tp, ImVec2(tp.x, tp.y + titleSize),
                                                   IM_COL32(255, 140, 228, 255), IM_COL32(214, 28, 148, 255));
 
-    // Centered white "v1.0.2 • SANDBOX" subtitle.
+    // Centered white "v<version> • SANDBOX" subtitle.
     const float subSize = h * 0.145f;
     const char* sub = "v" VIMENU_VERSION_STRING " \xE2\x80\xA2 SANDBOX";
     const float sw = TextW(g_body, subSize, sub);

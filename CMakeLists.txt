@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(VImenu VERSION 1.0.2 LANGUAGES C CXX)
+project(VImenu VERSION 1.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -46,6 +46,8 @@ target_compile_definitions(imgui_dx12 PRIVATE IMGUI_IMPL_WIN32_DISABLE_GAMEPAD)
 
 add_library(VImenu SHARED
     src/dllmain.cpp
+    src/backend.h
+    src/backend.cpp
     src/config.h
     src/config.cpp
     src/waypoints.h
@@ -99,32 +101,10 @@ target_link_libraries(VImenu PRIVATE
     d3d12.lib
     dxgi.lib
     dxguid.lib
+    delayimp.lib
 )
-
-# Standalone injector: dark Direct2D/DirectWrite GUI + CLI. Native Windows APIs only.
-add_executable(VImenuLauncher WIN32
-    launcher/main.cpp
-    launcher/inject.h
-    launcher/inject.cpp
-    launcher/cli.h
-    launcher/targets.h
-    launcher/targets.cpp
-    launcher/processes.h
-    launcher/processes.cpp
-    launcher/ui.h
-    launcher/ui.cpp
-    launcher/launcher.manifest
-    src/config.h
-    src/config.cpp
-)
-target_compile_definitions(VImenuLauncher PRIVATE ${VIMENU_DEFS})
-set_target_properties(VImenuLauncher PROPERTIES COMPILE_WARNING_AS_ERROR ON)
-if(MSVC)
-    target_compile_options(VImenuLauncher PRIVATE /W4 /permissive- /EHsc /utf-8)
-endif()
-target_link_libraries(VImenuLauncher PRIVATE
-    d2d1.lib dwrite.lib windowscodecs.lib dwmapi.lib ole32.lib version.lib
-    comdlg32.lib shell32.lib user32.lib gdi32.lib)
+# Direct3D is bound only after the host has loaded it (see dllmain.cpp).
+target_link_options(VImenu PRIVATE /DELAYLOAD:d3d12.dll /DELAYLOAD:dxgi.dll)
 
 # Local DX12 test host for live checks (build output only, never packaged).
 add_executable(VImenuTestHost WIN32 tests/dx12_test_host.cpp)
@@ -134,12 +114,13 @@ if(MSVC)
     target_compile_options(VImenuTestHost PRIVATE /W4 /permissive- /EHsc /utf-8)
 endif()
 target_link_libraries(VImenuTestHost PRIVATE d3d12.lib dxgi.lib)
-add_dependencies(VImenuTestHost VImenu VImenuLauncher)
+add_dependencies(VImenuTestHost VImenu)
 
-# Self-checks: config, menu input, sandbox logic against a mock host, runtime hook, waypoints, launcher.
+# Self-checks: config, menu input, sandbox logic against a mock host, runtime hook, waypoints, runtime detection.
 enable_testing()
 add_executable(vimenu_tests
     tests/vimenu_tests.cpp
+    src/backend.cpp
     src/config.cpp
     src/waypoints.cpp
     src/rage/fault_guard.cpp
@@ -147,11 +128,8 @@ add_executable(vimenu_tests
     src/rage/rage_runtime.cpp
     src/rage/game_memory.cpp
     src/sandbox.cpp
-    launcher/targets.cpp
-    launcher/processes.cpp
 )
-target_link_libraries(vimenu_tests PRIVATE version.lib)
-target_include_directories(vimenu_tests PRIVATE src launcher third_party/vise)
+target_include_directories(vimenu_tests PRIVATE src third_party/vise)
 set_target_properties(vimenu_tests PROPERTIES COMPILE_WARNING_AS_ERROR ON)
 target_compile_definitions(vimenu_tests PRIVATE ${VIMENU_DEFS} VIMENU_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 if(MSVC)
@@ -162,5 +140,5 @@ add_test(NAME vimenu_tests COMMAND vimenu_tests)
 # Cleanliness: no proprietary names or personal paths in sources or shipped binaries.
 add_test(NAME name_scan COMMAND ${CMAKE_COMMAND}
     -DROOT=${CMAKE_SOURCE_DIR}
-    -DBINARIES=$<TARGET_FILE:VImenu>|$<TARGET_FILE:VImenuLauncher>
+    -DBINARIES=$<TARGET_FILE:VImenu>
     -P ${CMAKE_SOURCE_DIR}/tests/name_scan.cmake)

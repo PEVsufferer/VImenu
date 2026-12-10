@@ -393,12 +393,6 @@ std::wstring Rgb(const uint8_t (&c)[3]) {
 
 } // namespace
 
-bool SaveControls(const std::filesystem::path& moduleDir, const ControlsConfig& ctrl) {
-    const std::filesystem::path iniPath = GetIniPath(moduleDir);
-    EnsureIni(iniPath);
-    return WriteControls(iniPath.wstring(), ctrl);
-}
-
 bool SaveConfig(const std::filesystem::path& moduleDir, const Config& c) {
     const std::filesystem::path iniPath = GetIniPath(moduleDir);
     EnsureIni(iniPath);
@@ -423,20 +417,6 @@ bool SaveConfig(const std::filesystem::path& moduleDir, const Config& c) {
     ok = WriteKey(ini, L"gameplay", L"noclip_speed", Num(L"%.2f", c.noclipSpeed)) && ok;
     ok = WriteKey(ini, L"gameplay", L"sprint_max", Num(L"%.2f", c.sprintMax)) && ok;
     return ok;
-}
-
-std::vector<std::pair<std::wstring, std::wstring>> SettingsSummary(const Config& c) {
-    auto widen = [](const char* n) { return std::wstring(n, n + std::strlen(n)); };
-    const int combo = PadComboIndex(c.controls);
-    const std::wstring pad = combo >= 0 ? widen(kPadCombos[combo].name)
-                                        : FriendlyPadName(c.controls.padChordMod) + L" + " +
-                                              FriendlyPadName(c.controls.padToggleMenu);
-    return {
-        { L"Toggle key:", FriendlyKeyName(c.controls.keyToggleMenu) },
-        { L"Noclip key:", FriendlyKeyName(c.controls.keyNoclip) },
-        { L"Controller:", pad },
-        { L"Theme:", widen(kThemePresets[std::clamp(c.theme.preset, 0, kThemeCustom)].name) },
-    };
 }
 
 } // namespace vc

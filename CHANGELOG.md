@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.1.0
+
+### Changed
+- VImenu now loads as a standard ASI plugin (Ultimate ASI Loader or similar) or as a VISE plugin. Releases ship `VImenu-v<version>-win64.zip` with `VImenu.asi` and the license files.
+- `InitializeASI` export; hooks are installed only once Direct3D 12 and a game window are up.
+- Under VISE, script ticks and natives go through the VISE host. **Settings & Bindings** shows the active runtime.
+- "Start Menu Open on Inject" and "Default God Mode on Inject" are now "... on Load" (same INI keys).
+
+### Removed
+- `VImenuLauncher.exe` and process injection.
+
 ## v1.0.2
 
 ### Added

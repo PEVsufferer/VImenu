@@ -88,6 +88,9 @@ using ScriptTickCallback = void (*)(const vise_host_api_v1* host, float dtSecond
 // and installs the scrThread_interp hook invoking onTick on the rich script thread.
 void Start(ScriptTickCallback onTick);
 
+// Base of the supported game image in this process, 0 when absent. Scans address space.
+uint64_t FindImageBase() noexcept;
+
 bool IsReady() noexcept;
 RuntimeStatus GetStatus();
 

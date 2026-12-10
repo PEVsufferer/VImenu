@@ -13,7 +13,7 @@
 
 namespace vc::MenuBridge {
 
-// Loads saved locations and starts the script-thread runtime. Render thread, first frame.
+// Loads saved locations and starts the detected game backend. Render thread, first frame.
 void Initialize(const std::filesystem::path& moduleDir);
 
 // Startup defaults (god mode, spawn toggles) applied once, then the live limits (sprint max, noclip speed).
@@ -31,6 +31,7 @@ void SetNoclipInput(const NoclipInput& in);
 
 SandboxSnapshot GetSnapshot();
 rage::RuntimeStatus GetRuntimeStatus();
+const char* RuntimeName();  // "VISE" or "Standalone ASI"
 
 // Saved locations (VImenuWaypoints.ini), render thread only.
 const std::vector<Waypoint>& SavedLocations();

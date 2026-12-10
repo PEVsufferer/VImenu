@@ -2,10 +2,10 @@
 // packaged.
 //
 // It moves a camera from its own input (WASD/Space/C via GetAsyncKeyState, mouse look via
-// Raw Input while the right button is held). With the VImenu overlay open (F4) the host's
+// Raw Input while the right button is held). With the VImenu overlay open (F8) the host's
 // input stops working, which shows the menu's input blocking. Run with --load-asi to
-// LoadLibraryW VImenu.asi itself instead of using VImenuLauncher, and --hidden to keep the
-// window off-screen and unfocused for automated runs.
+// load VImenu.asi at startup the way an ASI loader does, and --hidden to keep the window
+// off-screen and unfocused for automated runs.
 #include <Windows.h>
 #include <d3d12.h>
 #include <dxgi1_4.h>

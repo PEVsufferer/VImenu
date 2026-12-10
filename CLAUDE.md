@@ -4,7 +4,7 @@
 - Configure & build Release x64: `cmake -B build -A x64 && cmake --build build --config Release`
 - Run unit tests: `ctest --test-dir build -C Release --output-on-failure`
 - Compiler flags: `/W4 /WX` (zero warnings allowed).
-- Binary & source cleanliness: zero occurrences of proprietary game/emulator names, personal user paths, or copyrighted assets in source files, comments, or compiled binaries (`VImenu.asi`, `VImenuLauncher.exe`).
+- Binary & source cleanliness: zero occurrences of proprietary game/emulator names, personal user paths, or copyrighted assets in source files, comments, or compiled binaries (`VImenu.asi`).
 
 ## Architecture & Scope
 - `VImenu` is an offline, single-player DirectX 12 sandbox & debug overlay forked from `ViceCam`.

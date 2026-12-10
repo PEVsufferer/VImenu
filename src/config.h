@@ -6,8 +6,6 @@
 #include <filesystem>
 #include <string>
 #include <string_view>
-#include <utility>
-#include <vector>
 
 namespace vc {
 
@@ -31,7 +29,7 @@ inline constexpr PadCombo kPadCombos[] = {
     { "RB + DPAD RIGHT", 0x0200, 0x0008 },
     { "Disabled", 0, 0 },
 };
-// Index into kPadCombos, or -1 when the pair was set to something else (launcher / hand-edited INI).
+// Index into kPadCombos, or -1 when the pair was set to something else (hand-edited INI).
 int PadComboIndex(const ControlsConfig& c);
 void ApplyPadCombo(ControlsConfig& c, int index);
 
@@ -90,11 +88,8 @@ std::filesystem::path GetIniPath(const std::filesystem::path& moduleDir);
 // Writes a commented default VImenu.ini when none exists, then loads it. Missing or
 // invalid keys keep their defaults; numbers are clamped to sane ranges.
 Config LoadOrCreateConfig(const std::filesystem::path& moduleDir);
-bool SaveControls(const std::filesystem::path& moduleDir, const ControlsConfig& controls);
 // Writes every setting (keys with a "; label", colours, layout, startup defaults) to VImenu.ini.
 bool SaveConfig(const std::filesystem::path& moduleDir, const Config& config);
-// Label / value pairs for the launcher's SETTINGS card, straight from the loaded config.
-std::vector<std::pair<std::wstring, std::wstring>> SettingsSummary(const Config& config);
 
 // "W", "f4", "Space", "Insert", "Plus", "0x41" ... -> virtual-key code; 0 when unknown.
 uint32_t ParseKey(std::wstring_view name);

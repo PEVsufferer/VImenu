@@ -1,10 +1,9 @@
 // Self-checks for VImenu's standalone Native Bridge runtime, camera math, session logic,
-// waypoints persistence, config, input curves, and launcher utilities. Exit code = failures.
+// waypoints persistence, config, input curves, and runtime detection. Exit code = failures.
 
-#include "cli.h"
+#include "backend.h"
 #include "config.h"
 #include "input.h"
-#include "processes.h"
 #include "rage/fault_guard.h"
 #include "rage/game_memory.h"
 #include "rage/inline_hook.h"
@@ -12,7 +11,6 @@
 #include "rage/script_scheduler.h"
 #include "rage/vise_sdk.h"
 #include "sandbox.h"
-#include "targets.h"
 #include "waypoints.h"
 
 #include <bit>
@@ -25,6 +23,9 @@
 #include <string>
 #include <string_view>
 #include <vector>
+
+VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info);
+VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host);
 
 namespace {
 
@@ -821,11 +822,11 @@ void TestConfig() {
     WritePrivateProfileStringW(L"hud", L"menu_scale", L"9.0", vc::GetIniPath(dir).c_str());
     CHECK(Near(vc::LoadOrCreateConfig(dir).menuScale, 1.75f));
 
-    vc::ControlsConfig custom = c.controls;
-    custom.keyToggleMenu = VK_F6;
-    custom.padChordMod = 0x0100;     // LB
-    custom.padToggleMenu = 0x2000;   // B
-    CHECK(vc::SaveControls(dir, custom));
+    vc::Config custom = c;
+    custom.controls.keyToggleMenu = VK_F6;
+    custom.controls.padChordMod = 0x0100;     // LB
+    custom.controls.padToggleMenu = 0x2000;   // B
+    CHECK(vc::SaveConfig(dir, custom));
     const vc::Config reloaded = vc::LoadOrCreateConfig(dir);
     CHECK(reloaded.controls.keyToggleMenu == VK_F6 && reloaded.controls.padChordMod == 0x0100 &&
           reloaded.controls.padToggleMenu == 0x2000);
@@ -884,10 +885,6 @@ void TestConfig() {
         vc::ApplyPadCombo(off, 3);
         CHECK(off.padChordMod == 0 && off.padToggleMenu == 0 && vc::PadComboIndex(off) == 3);
 
-        // The launcher's SETTINGS card reads straight from the config.
-        const auto rows = vc::SettingsSummary(s);
-        CHECK(rows.size() == 4 && rows[0].second == L"F9" && rows[1].second == L"N" &&
-              rows[2].second == L"LB + DPAD DOWN" && rows[3].second == L"Custom");
         std::filesystem::remove_all(dir2);
     }
 
@@ -903,89 +900,58 @@ void TestConfig() {
     std::filesystem::remove_all(dir);
 }
 
-void TestLauncherCli() {
-    using vcl::SkipArgs;
-    CHECK(SkipArgs(L"\"C:\\Tools\\VImenuLauncher.exe\" \"C:\\Games\\My Game\\game.exe\" -windowed \"+map x\"", 2) ==
-          L"-windowed \"+map x\"");
-    CHECK(SkipArgs(L"launcher.exe game.exe", 2).empty());
-    CHECK(SkipArgs(L"launcher.exe   game.exe\t  -a  -b ", 2) == L"-a  -b ");
-    CHECK(SkipArgs(L"launcher.exe \"a b\"c d", 2) == L"d");
-    CHECK(SkipArgs(L"launcher.exe", 2).empty());
-}
+// A mock VISE host: records the tick it is handed so the test can fire it.
+vise_tick_fn g_mockTick = nullptr;
+bool g_mockUnregistered = false;
+float g_mockDt = 0.0f;
+const vise_host_api_v1* g_mockSeenHost = nullptr;
 
-void TestLauncherTargets() {
-    const std::filesystem::path dir = TempDir(L"vimenu_launcher_tests");
-    const std::filesystem::path ini = dir / L"VImenuLauncher.ini";
+void TestRuntimeDetection() {
+    CHECK(std::string_view(vc::DetectRuntime().Name()) == "Standalone ASI");
 
-    CHECK(vcl::LoadTargets(ini).empty());
+    vise_host_api_v1 host{};
+    host.size = sizeof(host);
+    host.abi_major = VISE_ABI_MAJOR;
+    host.abi_minor = VISE_ABI_MINOR;
+    host.register_tick = [](void*, vise_tick_fn fn, void*, vise_handle_t* out) -> vise_status_t {
+        g_mockTick = fn;
+        *out = { 1u, 1u };
+        return VISE_OK;
+    };
+    host.unregister_tick = [](void*, vise_handle_t h) -> vise_status_t {
+        g_mockUnregistered = h.id == 1u;
+        return VISE_OK;
+    };
+    vise_plugin_info_v1 info{};
 
-    std::vector<vcl::Target> list;
-    vcl::TouchTarget(list, L"C:\\Games\\Alpha\\alpha.exe");
-    vcl::TouchTarget(list, L"C:\\Games\\Beta\\beta.exe");
-    CHECK(list.size() == 2 && list[0].path == L"C:\\Games\\Beta\\beta.exe" && list[0].name == L"beta");
-    const std::wstring args = L"-windowed \"+map x\" ;not a comment";
-    vcl::TouchTarget(list, L"c:\\games\\alpha\\ALPHA.exe", &args);
-    CHECK(list.size() == 2 && list[0].path == L"C:\\Games\\Alpha\\alpha.exe" && list[0].args == args);
-    list.push_back({ L"Caf\u00e9 \u30b2\u30fc\u30e0", L"D:\\\u30b2\u30fc\u30e0\\caf\u00e9.exe", L"\"quoted whole\"" });
+    // A host without natives is accepted but leaves us standalone.
+    CHECK(vise_plugin_init(&host, &info) == VISE_OK);
+    CHECK(std::string_view(vc::DetectRuntime().Name()) == "Standalone ASI");
 
-    CHECK(vcl::SaveTargets(ini, list));
-    const std::vector<vcl::Target> loaded = vcl::LoadTargets(ini);
-    CHECK(loaded.size() == 3);
-    if (loaded.size() == 3) {
-        for (size_t i = 0; i < 3; ++i) {
-            CHECK(loaded[i].name == list[i].name && loaded[i].path == list[i].path && loaded[i].args == list[i].args);
-        }
-    }
-    list.erase(list.begin());
-    CHECK(vcl::SaveTargets(ini, list) && vcl::LoadTargets(ini).size() == 2);
-    CHECK(!std::filesystem::exists(ini.wstring() + L".tmp"));
+    host.invoke_native = [](void*, uint64_t, vise_native_ctx_v1*) -> vise_status_t { return VISE_ERR_NOT_FOUND; };
+    host.abi_major = VISE_ABI_MAJOR + 1;
+    CHECK(vise_plugin_init(&host, &info) == VISE_ERR_ABI_MISMATCH);
+    host.abi_major = VISE_ABI_MAJOR;
+    CHECK(vise_plugin_init(&host, nullptr) == VISE_ERR_INVALID_ARG);
 
-    WriteText(ini, "[launcher]\ncount=3\n[target0]\npath=C:\\a.exe\n[target1]\nname=x\n[target2]\npath=c:\\A.EXE\n");
-    const std::vector<vcl::Target> messy = vcl::LoadTargets(ini);
-    CHECK(messy.size() == 1 && messy[0].name == L"a");
+    CHECK(vise_plugin_init(&host, &info) == VISE_OK);
+    CHECK(std::string_view(info.name.data, info.name.len) == "VImenu");
+    vc::IGameBackend& backend = vc::DetectRuntime();
+    CHECK(std::string_view(backend.Name()) == "VISE");
 
-    CHECK(vcl::DisplayNameFor(L"C:\\nope\\Some Game.exe") == L"Some Game");
+    g_mockTick(nullptr, 0.5);  // before Start: dropped
+    CHECK(g_mockSeenHost == nullptr);
+    backend.Start([](const vise_host_api_v1* h, float dt) {
+        g_mockSeenHost = h;
+        g_mockDt = dt;
+    });
+    CHECK(backend.Status().state == vc::rage::RuntimeStatus::State::Attached);
+    g_mockTick(nullptr, 0.5);
+    CHECK(g_mockSeenHost == &host && Near(g_mockDt, 0.5f));
 
-    std::filesystem::remove_all(dir);
-}
-
-void TestProcessFilter() {
-    std::vector<vcl::ProcessInfo> all(8);
-    all[0].pid = 100; all[0].name = L"svchost.exe"; all[0].d3d12 = true; // system shell excluded even if d3d12
-    all[1].pid = 200; all[1].name = L"notepad.exe"; all[1].windowed = true; all[1].title = L"Untitled - Notepad";
-    all[2].pid = 300; all[2].name = L"Game.exe"; all[2].windowed = true; all[2].d3d12 = true; all[2].dxgi = true;
-    all[3].pid = 400; all[3].name = L"browser.exe"; all[3].windowed = true; all[3].dxgi = true; all[3].title = L"News";
-    all[4].pid = 4321; all[4].name = L"agent.exe";
-    all[5].pid = 500; all[5].name = L"explorer.exe"; all[5].windowed = true; all[5].title = L"Program Manager";
-    all[6].pid = 600; all[6].name = L"VImenuLauncher.exe"; all[6].windowed = true; all[6].d3d12 = true;
-    all[7].pid = 700; all[7].name = L"Alpha.exe"; all[7].windowed = true; all[7].d3d12 = true; all[7].dxgi = true;
-
-    CHECK(vcl::IsSystemShellProcess(L"EXPLORER.EXE"));
-    CHECK(vcl::IsSystemShellProcess(L"svchost.exe"));
-    CHECK(vcl::IsSystemShellProcess(L"VImenuLauncher.exe"));
-    CHECK(!vcl::IsSystemShellProcess(L"Game.exe"));
-
-    // Strict DX12 filter returns only 64-bit non-shell DX12 processes sorted alphabetically (Alpha.exe, Game.exe).
-    std::vector<size_t> r = vcl::FilterProcesses(all, L"", true);
-    CHECK(r.size() == 2 && r[0] == 7 && r[1] == 2);
-    CHECK(vcl::FindPreferredTarget(all) == 2 || vcl::FindPreferredTarget(all) == 7);
-
-    // Unfiltered returns all 8 with DX12 first, then DXGI, then windowed.
-    r = vcl::FilterProcesses(all, L"", false);
-    CHECK(r.size() == 8 && (r[0] == 7 || r[0] == 2));
-    CHECK(vcl::FilterProcesses(all, L"game", true) == std::vector<size_t>{ 2 });
-    CHECK(vcl::FilterProcesses(all, L"NOTEPAD", true).empty());
-    CHECK(vcl::FilterProcesses(all, L"432", false) == std::vector<size_t>{ 4 });
-    CHECK(vcl::FilterProcesses(all, L"432", true).empty());
-    // Active Processes list: apps only by default (DX12 first, shells/self out), show-all adds background exes.
-    CHECK(vcl::ListProcesses(all, false) == (std::vector<size_t>{ 7, 2, 3, 1 }));
-    CHECK(vcl::ListProcesses(all, true) == (std::vector<size_t>{ 7, 2, 3, 1, 4 }));
-    CHECK(vcl::IsSystemShellProcess(L"conhost.exe") && vcl::IsSystemShellProcess(L"WmiPrvSE.exe"));
-    all[4].is64Bit = false;  // 32-bit / inaccessible processes never appear, even in show-all mode
-    CHECK(vcl::FilterProcesses(all, L"432", false).empty());
-    CHECK(vcl::StateLabel(all[2]) == L"DX12" && vcl::StateLabel(all[1]) == L"WINDOW" && vcl::StateLabel(all[4]) == L"-");
-    all[2].vimenu = true;
-    CHECK(vcl::StateLabel(all[2]) == L"INJECTED");
+    vise_plugin_shutdown(&host);
+    CHECK(g_mockUnregistered);
+    CHECK(std::string_view(vc::DetectRuntime().Name()) == "Standalone ASI");
 }
 
 void TestMenuNavTracker() {
@@ -1550,9 +1516,7 @@ void TestFlyInput() {
 }
 
 int main() {
-    TestLauncherCli();
-    TestLauncherTargets();
-    TestProcessFilter();
+    TestRuntimeDetection();
     TestKeyNames();
     TestMenuNavTracker();
     TestPadChordLatch();
