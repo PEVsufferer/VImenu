@@ -508,10 +508,13 @@ FlyInput PollFly(bool enabled) {
     hw.space = RealKeyDown(VK_SPACE);
     hw.shift = RealKeyDown(VK_SHIFT);
     hw.ctrl = RealKeyDown(VK_CONTROL);
+    hw.num8 = RealKeyDown(VK_NUMPAD8);
+    hw.num5 = RealKeyDown(VK_NUMPAD5);
     XINPUT_STATE pad{};
     if (ReadPad(pad, GetTickCount64())) {
         hw.stickX = pad.Gamepad.sThumbLX;
         hw.stickY = pad.Gamepad.sThumbLY;
+        hw.stickRY = pad.Gamepad.sThumbRY;
         hw.leftTrigger = pad.Gamepad.bLeftTrigger;
         hw.rightTrigger = pad.Gamepad.bRightTrigger;
         hw.padButtons = pad.Gamepad.wButtons;

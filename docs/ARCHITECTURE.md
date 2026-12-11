@@ -8,11 +8,11 @@
 | `backend.cpp` | `IGameBackend`: VISE and Standalone ASI runtimes, `DetectRuntime`, the `vise_plugin_init` / `vise_plugin_shutdown` exports |
 | `dxgi_hook.cpp` | DXGI/D3D12 hooks, the ImGui frame, the `F8` / pad-chord toggle, and `ResetForDeviceLost` |
 | `input.cpp` | Blocks game input while the menu is open; menu navigation (`MenuNavTracker`) |
-| `menu.cpp` | The ImGui vertical trainer menu (render thread): drawn banner, main page with six categories plus quick toggles, drill-down pages |
+| `menu.cpp` | The ImGui vertical trainer menu (render thread): drawn banner, main page with seven categories plus quick toggles, drill-down pages |
 | `menu_bridge.cpp` | Mailbox between the render thread and the script thread; saved locations |
 | `sandbox.cpp` | All game-side logic, run on the script thread through VISE natives |
 | `rage/rage_runtime.cpp`, `rage/inline_hook.cpp` | Chain-safe `scrThread_interp` hook and native invoker |
-| `rage/game_memory.cpp` | Engine routines with no native: vehicle create, weapon acquire, paint catalog |
+| `rage/game_memory.cpp` | Engine routines with no native: vehicle create, weapon acquire, wallet cash, paint catalog |
 | `config.cpp`, `waypoints.cpp` | `VImenu.ini` and `VImenuWaypoints.ini` |
 
 ## 2. Startup and runtimes
@@ -58,7 +58,9 @@ On the first frame `DetectRuntime` picks the backend:
   4. Mark it as a mission entity and seat the player.
 - **Grant all weapons:** raise the long-gun carry limit, then submit one acquire transaction per tick for each weapon the player doesn't already own.
 - **Paint presets:** the purchasable paint catalog is read once, and the closest RGB entry per paint slot is installed as a mod item.
-- **Teleport:** a far or waypoint teleport freezes the target and streams a load-scene sphere. It finishes when the scene has loaded (or after 3 s); for waypoints it then probes the ground height.
+- **Teleport:** a far or waypoint teleport freezes the target and streams a load-scene sphere. Once the scene has loaded (or after 3 s), waypoints and landmarks probe the ground from the sky down and compare it with the water height. The target stays frozen until a surface is found, for at most 8 s.
+- **Vehicle flight:** while on and the player sits in a vehicle, gravity is off and every tick sets rotation and velocity from the input. Gravity comes back on toggle-off, exit, vehicle change or noclip, unless Anti-Gravity holds it. The host accepts no native calls during plugin shutdown, so the first tick after a reload resets gravity instead.
+- **Cash:** an inventory item, not a stat. The four presets add to the wallet item's quantity, clamped, and the balance before and after is logged.
 
 ## 6. Input
 

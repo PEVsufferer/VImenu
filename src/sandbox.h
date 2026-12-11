@@ -38,6 +38,8 @@ struct SandboxToggles {
     float pedDensity = 1.0f;      // kDensityMin - kDensityMax
     float sprintMax = 4.0f;       // upper bound of sprintMult (kSprintMaxLo - kSprintMaxHi)
     float noclipSpeed = 1.0f;     // free-fly speed multiplier (kNoclipSpeedLo - kNoclipSpeedHi)
+    bool carFlight = false;       // vehicle_flight_override: fly the vehicle the player sits in
+    int flightPreset = 0;         // index into kFlightPresets
 };
 
 inline constexpr float kTimeScaleMin = 0.1f;
@@ -54,6 +56,7 @@ struct NoclipInput {
     float right = 0.0f;
     float up = 0.0f;
     bool boost = false;
+    float pitch = 0.0f;  // vehicle flight only: nose up (+) / down (-)
 };
 
 inline constexpr float kNoclipSpeed = 9.0f;        // metres per second
@@ -63,6 +66,25 @@ inline constexpr float kNoclipBoostFactor = 4.0f;
 // up is world Z. The result is always finite.
 vise::Vec3 NoclipStep(vise::Vec3 pos, vise::Vec3 camForward, const NoclipInput& in, float dt,
                       float speedMult = 1.0f) noexcept;
+
+struct FlightPreset {
+    const char* name;
+    float speed;  // metres per second at full thrust
+};
+
+inline constexpr FlightPreset kFlightPresets[] = { { "Normal", 30.0f }, { "Fast", 80.0f }, { "Supersonic", 250.0f } };
+
+struct FlightState {
+    vise::Vec3 rotRad{};    // x pitch, y roll, z yaw
+    vise::Vec3 velocity{};  // world space, metres per second
+};
+
+// One vehicle flight step: right yaws, pitch tilts the nose, forward thrusts along the nose, up along the
+// roof. Roll levels out and no input means zero velocity (hover). The result is always finite.
+FlightState FlightStep(vise::Vec3 rotRad, const NoclipInput& in, float speed, float dt) noexcept;
+
+// currency_stat_presets: the only amounts AddCash accepts.
+inline constexpr int64_t kCashPresets[] = { 10'000, 100'000, 1'000'000, 10'000'000 };
 
 enum class SandboxCmd : uint8_t {
     HealArmour,
@@ -83,6 +105,7 @@ enum class SandboxCmd : uint8_t {
     ClearArea,
     GoLandmark,        // a: index into kLandmarks
     Nudge,             // a: 0 forward, 1 up
+    AddCash,           // a: index into kCashPresets
 };
 
 inline constexpr const char* kTargetingModes[] = { "Assisted Full", "Assisted Partial", "Free Aim Assisted",
@@ -196,15 +219,19 @@ private:
     void StartSpawn(const vise_host_api_v1* host, const std::string& name) noexcept;
     void StepSpawn(const vise_host_api_v1* host, uintptr_t imageBase, float dt) noexcept;
     void StepSeat(const vise_host_api_v1* host, float dt) noexcept;
+    bool AimSpawn(const vise_host_api_v1* host) noexcept;
+    void EndSeat(const vise_host_api_v1* host) noexcept;
     void DeleteVehicle(const vise_host_api_v1* host, vise::NativeHandle veh) noexcept;
     void RemoveAllWeapons(const vise_host_api_v1* host) noexcept;
-    void Paint(const vise_host_api_v1* host, uintptr_t imageBase, int32_t preset) noexcept;
+    void Paint(const vise_host_api_v1* host, uintptr_t imageBase, vise::NativeHandle veh, int32_t preset) noexcept;
+    void AddCash(const vise_host_api_v1* host, uintptr_t imageBase, int32_t preset) noexcept;
     void BeginTeleport(const vise_host_api_v1* host, vise::Vec3 pos, float headingRad, bool snapGround) noexcept;
     void StepTeleport(const vise_host_api_v1* host, float dt) noexcept;
-    void FinishTeleport(const vise_host_api_v1* host) noexcept;
+    void FinishTeleport(const vise_host_api_v1* host, float z, bool onWater, bool grounded) noexcept;
     void ApplyGodStats(const vise_host_api_v1* host, bool on) noexcept;
     void ApplyWorldAndCombat(const vise_host_api_v1* host, const SandboxToggles& t, float dt) noexcept;
     void StepNoclip(const vise_host_api_v1* host, const SandboxToggles& t, float dt) noexcept;
+    void StepFlight(const vise_host_api_v1* host, const SandboxToggles& t, float dt) noexcept;
     void ClearArea(const vise_host_api_v1* host) noexcept;
     void Nudge(const vise_host_api_v1* host, int32_t axis) noexcept;
 
@@ -214,10 +241,13 @@ private:
     vise::NativeHandle poweredVehicle_{};
     float poweredMult_ = 1.0f;
     vise::NativeHandle shieldedVehicle_{};
-    vise::NativeHandle godPed_{};      // ped currently holding God Mode's infinite-stamina flag
+    vise::NativeHandle godPed_{};      // ped currently holding God Mode's invincibility and infinite stamina
     vise::NativeHandle ragdollPed_{};  // ped currently holding no-ragdoll / seatbelt
     vise::NativeHandle antiGravPed_{};
     vise::NativeHandle antiGravVeh_{};
+    vise::NativeHandle ammoPed_{};     // ped currently holding infinite ammo / no reload
+    vise::NativeHandle flightVeh_{};   // vehicle currently flown, its gravity is off
+    bool gravityReset_ = false;        // the first-tick gravity reset has run
     NoclipInput noclipIn_{};
     vise::NativeHandle noclipTarget_{};
     vise::NativeHandle lastSpawned_{};

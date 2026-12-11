@@ -136,6 +136,7 @@ EdgeHotkey g_noclipHotkey;
 // Menu
 bool g_inputInstalled = false;
 bool g_menuOpen = false;
+ULONGLONG g_lastOverlayFrame = 0;  // last Present of the swap chain the overlay draws on
 
 // Hook targets & originals
 void* g_presentTarget = nullptr;
@@ -359,6 +360,7 @@ void CleanupRenderState(bool waitForGpu = true) {
 // Releases all D3D12/DXGI references on DXGI_ERROR_DEVICE_REMOVED / DEVICE_RESET and re-arms
 // ExecuteCommandLists capture so VImenu can cleanly re-initialize if the host recreates its device.
 void ResetForDeviceLost(bool deviceRemoved) {
+    SetMenuOpen(false);  // an overlay that may never come back must not keep the host's input blocked
     CleanupRenderState(!deviceRemoved);
     {
         std::lock_guard<std::mutex> queueLock(g_queueMutex);
@@ -634,12 +636,17 @@ void OnPresent(IDXGISwapChain* pSwapChain, UINT Flags) {
         if (g_noclipHotkey.Update(focused && Input::RealKeyDown(g_config.controls.keyNoclip), !g_menuOpen)) {
             MenuBridge::ToggleNoclip();
         }
-        const bool flying = focused && !g_menuOpen && MenuBridge::GetToggles().noclip;
+        const SandboxToggles toggles = MenuBridge::GetToggles();
+        const bool flying = focused && !g_menuOpen && (toggles.noclip || toggles.carFlight);
         const FlyInput fly = Input::PollFly(flying);
-        MenuBridge::SetNoclipInput({ fly.forward, fly.right, fly.up, fly.boost });
+        MenuBridge::SetNoclipInput({ fly.forward, fly.right, fly.up, fly.boost, fly.pitch });
+        g_lastOverlayFrame = GetTickCount64();
         if (g_menuOpen) {
             RenderImGuiFrame();
         }
+    } else if (g_menuOpen && GetTickCount64() - g_lastOverlayFrame > 1000) {
+        // The host presents through another swap chain, so the menu can be neither seen nor closed: give input back.
+        SetMenuOpen(false);
     }
 }
 

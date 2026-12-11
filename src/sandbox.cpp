@@ -7,7 +7,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <initializer_list>
 #include <iterator>
+#include <optional>
 
 namespace vc {
 
@@ -33,8 +35,17 @@ constexpr uint64_t kClearAreaAllFlagsMask = 0x00000007FF7FDD37ULL;
 constexpr int32_t kFlagWillFlyThroughWindscreen = 32;
 constexpr float kSuperJumpBoostSec = 0.2f;  // how long the upward velocity is held
 constexpr float kSuperJumpVelZ = 14.5f;      // m/s
-constexpr float kSeatTimeoutSec = 2.0f;      // give up seating the player after this long
+constexpr float kSeatTimeoutSec = 4.0f;      // give up seating the player after this long
 constexpr float kSeatRetrySec = 0.25f;
+constexpr float kSpawnAheadOnFoot = 5.0f;    // metres, centre to centre
+constexpr float kSpawnAheadInVehicle = 9.0f;
+constexpr float kSpawnGroundRange = 10.0f;   // ground further above / below the player is another level
+constexpr float kTeleportSceneWaitSec = 3.0f;    // longest wait for the scene loader, then for ground under water
+constexpr float kTeleportSurfaceWaitSec = 8.0f;  // longest wait for any ground or water at the destination
+constexpr float kLowestGround = -150.0f;     // a hit below this is the void under the map
+constexpr float kFlightYawRate = 1.5f;       // radians per second
+constexpr float kFlightPitchRate = 1.0f;
+constexpr float kFlightMaxPitch = 1.4f;      // just short of vertical, where yaw and roll swap
 constexpr uint32_t kUnarmedHash = 0xA2719263u;
 // Fallback per-weapon removal for anything the bulk removal leaves behind (the SDK has no REMOVE_WEAPON_FROM_PED).
 constexpr uint64_t kRemoveWeaponOfType = N::WEAPON::_REMOVE_PED_WEAPONS_OF_TYPE;
@@ -78,6 +89,47 @@ std::string Trim(const std::string& s) {
     return s.substr(first, s.find_last_not_of(" \t") - first + 1);
 }
 
+// ground_z_snap: the highest ground or water at (x, y) under any of the probe heights, tried in order.
+struct Surface {
+    float z = 0.0f;
+    bool water = false;
+    bool ground = false;  // solid ground was found (water may still be above it)
+};
+
+std::optional<Surface> FindSurface(const vise_host_api_v1* host, float x, float y, std::initializer_list<float> probes) noexcept {
+    Surface out{};
+    const World world(host);
+    for (const float probeZ : probes) {
+        const auto hit = world.get_ground_z_and_normal({ x, y, probeZ });
+        if (hit.has_value() && std::isfinite(hit->z) && hit->z > kLowestGround) {
+            out.z = hit->z;
+            out.ground = true;
+            break;
+        }
+    }
+    const auto water = vise::game::Water(host).get_water_height({ x, y, *probes.begin() });
+    if (water.has_value() && std::isfinite(*water) && (!out.ground || *water > out.z)) {
+        out.z = *water;
+        out.water = true;
+    }
+    return out.ground || out.water ? std::optional<Surface>(out) : std::nullopt;
+}
+
+std::string Money(int64_t v) {
+    std::string s = std::to_string(v);
+    const size_t firstDigit = v < 0 ? 1u : 0u;
+    for (size_t i = s.size(); i > firstDigit + 3u; i -= 3u) {
+        s.insert(i - 3u, ",");
+    }
+    return "$" + s;
+}
+
+void Log(const vise_host_api_v1* host, const std::string& line) noexcept {
+    if (host->log) {
+        host->log(host->ctx, VISE_LOG_INFO, { line.data(), line.size() });
+    }
+}
+
 float ClampOr(float v, float lo, float hi, float fallback) noexcept {
     return std::isfinite(v) ? std::clamp(v, lo, hi) : fallback;
 }
@@ -92,6 +144,24 @@ void ClampToggles(SandboxToggles& t) noexcept {
     t.timeScale = ClampOr(t.timeScale, kTimeScaleMin, kTimeScaleMax, 1.0f);
     t.trafficDensity = ClampOr(t.trafficDensity, kDensityMin, kDensityMax, 1.0f);
     t.pedDensity = ClampOr(t.pedDensity, kDensityMin, kDensityMax, 1.0f);
+    t.flightPreset = std::clamp(t.flightPreset, 0, static_cast<int>(std::size(kFlightPresets)) - 1);
+}
+
+FlightState FlightStep(vise::Vec3 rotRad, const NoclipInput& in, float speed, float dt) noexcept {
+    auto axis = [](float v) { return ClampOr(v, -1.0f, 1.0f, 0.0f); };
+    const float step = ClampOr(dt, 0.0f, 0.1f, 0.0f);
+    FlightState out{};
+    out.rotRad.x = std::clamp(ClampOr(rotRad.x, -kFlightMaxPitch, kFlightMaxPitch, 0.0f) +
+                                  axis(in.pitch) * kFlightPitchRate * step,
+                              -kFlightMaxPitch, kFlightMaxPitch);
+    out.rotRad.z = std::remainder((std::isfinite(rotRad.z) ? rotRad.z : 0.0f) - axis(in.right) * kFlightYawRate * step,
+                                  2.0f * vise::game::kPi);
+    const vise::Vec3 nose = vise::game::rot_rad_to_forward(out.rotRad);
+    const vise::Vec3 roof = vise::game::rot_rad_to_forward({ out.rotRad.x + vise::game::kPi * 0.5f, 0.0f, out.rotRad.z });
+    const float thrust = axis(in.forward) * speed;
+    const float lift = axis(in.up) * speed;
+    out.velocity = { nose.x * thrust + roof.x * lift, nose.y * thrust + roof.y * lift, nose.z * thrust + roof.z * lift };
+    return out;
 }
 
 vise::Vec3 NoclipStep(vise::Vec3 pos, vise::Vec3 camForward, const NoclipInput& in, float dt, float speedMult) noexcept {
@@ -146,6 +216,17 @@ void Sandbox::Tick(const vise_host_api_v1* host,
     snap_.clockHour = world.clock_hours();
     snap_.clockMinute = world.clock_minutes();
 
+    // The host takes no native calls during plugin shutdown, so an instance unloaded with gravity off cannot
+    // put it back. Its successor does, once, before any toggle applies.
+    if (!gravityReset_ && ped_.valid()) {
+        (void)ped.set_has_gravity(true);
+        if (vehicle_.valid()) {
+            (void)Entity(host, vehicle_).set_has_gravity(true);
+            (void)Vehicle(host, vehicle_).set_gravity(true);
+        }
+        gravityReset_ = true;
+    }
+
     for (const SandboxCommand& cmd : cmds) {
         Run(host, imageBase, cmd);
     }
@@ -198,6 +279,16 @@ void Sandbox::ApplyToggles(const vise_host_api_v1* host, const SandboxToggles& t
         (void)inv.invoke_void(N::PLAYER::_RESET_SCRIPTED_PLAYER_MOVE_SPEED_MULTIPLIER);
     }
 
+    if (ammoPed_.valid() && !Same(ammoPed_, ped_)) {  // character switch: the ped left behind is restored
+        if (Entity(host, ammoPed_).exists()) {
+            (void)weapons.set_infinite_ammo_all(ammoPed_, false);
+            (void)weapons.set_infinite_ammo_clip(ammoPed_, false);
+        }
+        ammoPed_ = {};
+    }
+    if (t.infiniteAmmo || t.noReload) {
+        ammoPed_ = ped_;
+    }
     if (ped_.valid() && (t.infiniteAmmo || applied_.infiniteAmmo)) {
         (void)weapons.set_infinite_ammo_all(ped_, t.infiniteAmmo);
     }
@@ -251,6 +342,13 @@ void Sandbox::ApplyToggles(const vise_host_api_v1* host, const SandboxToggles& t
     }
 
     const float power = std::clamp(t.vehPowerMult, 1.0f, 10.0f);
+    if (poweredVehicle_.valid() && !Same(poweredVehicle_, vehicle_)) {  // the boost stays with the driver
+        if (Entity(host, poweredVehicle_).exists()) {
+            (void)inv.invoke_void(N::VEHICLE::SET_VEHICLE_CHEAT_POWER_INCREASE, poweredVehicle_, 1.0f);
+            (void)Vehicle(host, poweredVehicle_).modify_top_speed(0.0f);
+        }
+        poweredVehicle_ = {};
+    }
     if (vehicle_.valid() && (power > 1.001f || Same(poweredVehicle_, vehicle_))) {
         const Vehicle v(host, vehicle_);
         (void)vise::game::NativeInvoker(host).invoke_void(N::VEHICLE::SET_VEHICLE_CHEAT_POWER_INCREASE, vehicle_, power);
@@ -295,6 +393,7 @@ void Sandbox::ApplyToggles(const vise_host_api_v1* host, const SandboxToggles& t
 
     ApplyWorldAndCombat(host, t, dt);
     StepNoclip(host, t, dt);
+    StepFlight(host, t, dt);
     applied_ = t;
 }
 
@@ -307,6 +406,7 @@ void Sandbox::ApplyGodStats(const vise_host_api_v1* host, bool on) noexcept {
         const vise::game::Ped old(host, godPed_);
         if (old.exists()) {
             (void)old.set_infinite_stamina(false);
+            (void)old.set_invincible(false);
         }
         godPed_ = {};
     }
@@ -405,10 +505,40 @@ void Sandbox::StepNoclip(const vise_host_api_v1* host, const SandboxToggles& t, 
     }
 }
 
+// vehicle_flight_override: while on, the vehicle the player sits in has no gravity and moves only as steered.
+void Sandbox::StepFlight(const vise_host_api_v1* host, const SandboxToggles& t, float dt) noexcept {
+    const bool seated = vehicle_.valid() && ped_.valid() &&
+                        vise::game::NativeInvoker(host).call<bool>(N::PED::IS_PED_IN_ANY_VEHICLE, ped_, false);
+    const vise::NativeHandle want = (t.carFlight && !t.noclip && seated) ? vehicle_ : vise::NativeHandle{};
+    if (flightVeh_.valid() && !Same(flightVeh_, want)) {
+        const Entity old(host, flightVeh_);
+        if (old.exists() && !Same(antiGravVeh_, flightVeh_)) {  // Anti-Gravity still wants it off
+            (void)old.set_has_gravity(true);
+            (void)Vehicle(host, flightVeh_).set_gravity(true);
+        }
+        flightVeh_ = {};
+    }
+    if (!want.valid()) {
+        return;
+    }
+    const Entity ent(host, want);
+    (void)ent.set_has_gravity(false);
+    (void)Vehicle(host, want).set_gravity(false);
+    (void)ent.set_entity_collision(true, true);
+    flightVeh_ = want;
+    const FlightState next = FlightStep(ent.rotation_rad(), noclipIn_, kFlightPresets[t.flightPreset].speed, dt);
+    (void)ent.set_rotation_rad(next.rotRad);
+    (void)ent.set_velocity(next.velocity);
+}
+
 void Sandbox::Run(const vise_host_api_v1* host, uintptr_t imageBase, const SandboxCommand& cmd) noexcept {
     const Player player = Player::local(host);
+    // Paint also reaches the vehicle spawned last, so a car spawned with Spawn Inside off can be painted.
+    const vise::NativeHandle paintTarget =
+        vehicle_.valid() || !Entity(host, lastSpawned_).exists() ? vehicle_ : lastSpawned_;
     const bool needsVehicle = cmd.type == SandboxCmd::RepairVehicle || cmd.type == SandboxCmd::WashVehicle ||
-                              cmd.type == SandboxCmd::PaintVehicle || cmd.type == SandboxCmd::FlipVehicle;
+                              cmd.type == SandboxCmd::FlipVehicle ||
+                              (cmd.type == SandboxCmd::PaintVehicle && !paintTarget.valid());
     if (!ped_.valid() && cmd.type != SandboxCmd::SetWeather && cmd.type != SandboxCmd::SetClock) {
         snap_.status = "Player not available yet";
         return;
@@ -441,7 +571,7 @@ void Sandbox::Run(const vise_host_api_v1* host, uintptr_t imageBase, const Sandb
             snap_.status = "Vehicle washed";
             break;
         case SandboxCmd::PaintVehicle:
-            Paint(host, imageBase, cmd.a);
+            Paint(host, imageBase, paintTarget, cmd.a);
             break;
         case SandboxCmd::SetWeather:
             if (cmd.a >= 0 && cmd.a < static_cast<int32_t>(std::size(kWeathers))) {
@@ -521,6 +651,9 @@ void Sandbox::Run(const vise_host_api_v1* host, uintptr_t imageBase, const Sandb
         case SandboxCmd::Nudge:
             Nudge(host, cmd.a);
             break;
+        case SandboxCmd::AddCash:
+            AddCash(host, imageBase, cmd.a);
+            break;
     }
 }
 
@@ -555,6 +688,42 @@ void Sandbox::Nudge(const vise_host_api_v1* host, int32_t axis) noexcept {
     snap_.status = axis == 0 ? "Nudged forward" : "Nudged up";
 }
 
+// currency_stat_presets: cash is an inventory item in this engine (there is no cash stat to set).
+void Sandbox::AddCash(const vise_host_api_v1* host, uintptr_t imageBase, int32_t preset) noexcept {
+    if (preset < 0 || preset >= static_cast<int32_t>(std::size(kCashPresets))) {
+        return;
+    }
+    int64_t before = 0;
+    int64_t after = 0;
+    if (!rage::mem::AddWalletCash(imageBase, kCashPresets[preset], before, after)) {
+        snap_.status = "Cash is not available right now";
+        Log(host, "currency_stat_presets: wallet could not be read or written");
+        return;
+    }
+    const std::string change = Money(before) + " -> " + Money(after);
+    snap_.status = "Cash: " + change;
+    Log(host, "currency_stat_presets: " + change);
+}
+
+// Puts the spawn point ahead of where the player is right now, on the ground when it is near their level.
+bool Sandbox::AimSpawn(const vise_host_api_v1* host) noexcept {
+    const Entity anchor(host, vehicle_.valid() ? vehicle_ : ped_);
+    const vise::Vec3 at = anchor.coords(true);
+    const float heading = anchor.heading_rad();
+    if (!anchor.valid() || !vise::game::is_finite(at) || !std::isfinite(heading)) {
+        return false;
+    }
+    const float ahead = vehicle_.valid() ? kSpawnAheadInVehicle : kSpawnAheadOnFoot;
+    spawn_.pos = { at.x - std::sin(heading) * ahead, at.y + std::cos(heading) * ahead, at.z };
+    spawn_.headingRad = heading;
+    const auto surface = FindSurface(host, spawn_.pos.x, spawn_.pos.y, { at.z + 3.0f });
+    if (surface && std::fabs(surface->z - at.z) < kSpawnGroundRange) {
+        spawn_.pos.z = surface->z;
+    }
+    spawn_.pos.z += 0.5f;
+    return true;
+}
+
 void Sandbox::StartSpawn(const vise_host_api_v1* host, const std::string& rawName) noexcept {
     const std::string name = Trim(rawName);
     if (spawn_.phase != PendingSpawn::Phase::None) {
@@ -571,20 +740,11 @@ void Sandbox::StartSpawn(const vise_host_api_v1* host, const std::string& rawNam
         snap_.status = "Unknown vehicle model: " + name;
         return;
     }
-    const Entity ped(host, ped_);
-    const vise::Vec3 at = ped.coords(true);
-    const vise::Vec3 fwd = ped.forward();
-    if (!vise::game::is_finite(at) || !vise::game::is_finite(fwd)) {
-        snap_.status = "Player position unavailable";
-        return;
-    }
     (void)world.request_model(model);
     spawn_ = {};
     spawn_.phase = PendingSpawn::Phase::WaitModel;
     spawn_.name = name;
     spawn_.model = model;
-    spawn_.pos = { at.x + fwd.x * 5.0f, at.y + fwd.y * 5.0f, at.z + 0.5f };
-    spawn_.headingRad = ped.heading_rad();
     snap_.status = "Loading " + name + "...";
 }
 
@@ -611,6 +771,10 @@ void Sandbox::StepSpawn(const vise_host_api_v1* host, uintptr_t imageBase, float
 
     if (spawn_.phase == PendingSpawn::Phase::WaitModel) {
         if (!world.has_model_loaded(spawn_.model)) {
+            return;
+        }
+        if (!AimSpawn(host)) {  // now, not at the request: the player moves while the model streams in
+            finish("Player position unavailable");
             return;
         }
         if (!rage::mem::SnapshotVehiclePool(imageBase, spawn_.before)) {
@@ -670,9 +834,19 @@ void Sandbox::SeatPlayerIn(const vise_host_api_v1* host, vise::NativeHandle vehi
     if (!ped_.valid() || !Entity(host, vehicle).exists()) {
         return;
     }
+    EndSeat(host);  // a spawn that was still being seated gives way to this one
     // The new vehicle is not always ready the first frame: StepSeat keeps trying until the game agrees.
     seat_ = { true, vehicle, previous, 0.0f, 0.0f };
     (void)Vehicle(host, vehicle).warp_ped_into(ped_, -1);
+    (void)vise::game::NativeInvoker(host).invoke_void(N::PED::SET_PED_INTO_VEHICLE, ped_, vehicle, -1);
+}
+
+// Stops seating and deletes the replaced vehicle, unless the player is still in it.
+void Sandbox::EndSeat(const vise_host_api_v1* host) noexcept {
+    if (!Same(seat_.previous, vehicle_)) {
+        DeleteVehicle(host, seat_.previous);
+    }
+    seat_ = {};
 }
 
 void Sandbox::DeleteVehicle(const vise_host_api_v1* host, vise::NativeHandle veh) noexcept {
@@ -692,27 +866,27 @@ void Sandbox::StepSeat(const vise_host_api_v1* host, float dt) noexcept {
     seat_.elapsedSec += dt;
     seat_.retrySec += dt;
     if (!Entity(host, seat_.vehicle).exists()) {
-        seat_ = {};
+        EndSeat(host);
         return;
     }
-    if (ped_.valid() && Same(vehicle_, seat_.vehicle)) {
-        DeleteVehicle(host, seat_.previous);  // seated: the old vehicle can go without dropping the player
-        seat_ = {};
+    // vehicle_ also names a vehicle the player is only getting into, so ask whether they are inside.
+    const vise::game::NativeInvoker inv(host);
+    if (ped_.valid() && inv.call<bool>(N::PED::IS_PED_IN_VEHICLE, ped_, seat_.vehicle, false)) {
+        EndSeat(host);
         return;
     }
     if (seat_.elapsedSec > kSeatTimeoutSec || !ped_.valid()) {
         snap_.status = "Spawned, but could not seat the player";
-        seat_ = {};
+        EndSeat(host);
         return;
     }
     if (seat_.retrySec >= kSeatRetrySec) {
         seat_.retrySec = 0.0f;
-        // Direct seating when the warp task was not picked up.
-        (void)vise::game::NativeInvoker(host).invoke_void(N::PED::SET_PED_INTO_VEHICLE, ped_, seat_.vehicle, -1);
+        (void)inv.invoke_void(N::PED::SET_PED_INTO_VEHICLE, ped_, seat_.vehicle, -1);
     }
 }
 
-void Sandbox::Paint(const vise_host_api_v1* host, uintptr_t imageBase, int32_t preset) noexcept {
+void Sandbox::Paint(const vise_host_api_v1* host, uintptr_t imageBase, vise::NativeHandle veh, int32_t preset) noexcept {
     if (preset < 0 || preset >= static_cast<int32_t>(std::size(kPaintPresets))) {
         return;
     }
@@ -722,20 +896,35 @@ void Sandbox::Paint(const vise_host_api_v1* host, uintptr_t imageBase, int32_t p
     const PaintPreset& p = kPaintPresets[preset];
     const uint32_t primary =
         rage::mem::ClosestPaint(paintCache_, p.primary[0], p.primary[1], p.primary[2], rage::mem::kSlotPaint1);
-    const uint32_t secondary =
-        rage::mem::ClosestPaint(paintCache_, p.secondary[0], p.secondary[1], p.secondary[2], rage::mem::kSlotPaint2);
+    // A secondary colour from any other slot would replace the primary just applied.
+    const bool hasSecondary = std::any_of(paintCache_.begin(), paintCache_.end(), [](const rage::mem::PaintItem& i) {
+        return i.slotHash == rage::mem::kSlotPaint2;
+    });
+    const uint32_t secondary = hasSecondary ? rage::mem::ClosestPaint(paintCache_, p.secondary[0], p.secondary[1],
+                                                                      p.secondary[2], rage::mem::kSlotPaint2)
+                                            : 0u;
     if (primary == 0u && secondary == 0u) {
         snap_.status = "Paint catalog unavailable in this game build";
         return;
     }
-    const Vehicle v(host, vehicle_);
-    if (primary != 0u) {
-        (void)v.add_mod_item(primary);
-    }
-    if (secondary != 0u && secondary != primary) {
-        (void)v.add_mod_item(secondary);
-    }
-    snap_.status = std::string("Paint: ") + p.name;
+    const Vehicle v(host, veh);
+    (void)v.set_mod_kit(0);  // the SDK documents kit 0 as a no-op here; paint does not depend on it
+    bool confirmed = true;
+    auto apply = [&](uint32_t item, uint32_t slot) {
+        if (item == 0u) {
+            return;
+        }
+        (void)v.add_mod_item(item);
+        const uint32_t old = v.current_mod_in_slot(slot);
+        if (!v.is_mod_installed(item) && old != 0u && old != item) {  // occupied slot: free it, then add again
+            (void)v.remove_mod_item(old);
+            (void)v.add_mod_item(item);
+        }
+        confirmed = confirmed && v.is_mod_installed(item);
+    };
+    apply(primary, rage::mem::kSlotPaint1);
+    apply(secondary, rage::mem::kSlotPaint2);
+    snap_.status = std::string(confirmed ? "Paint: " : "Paint sent, not confirmed by the game: ") + p.name;
 }
 
 void Sandbox::BeginTeleport(const vise_host_api_v1* host, vise::Vec3 pos, float headingRad, bool snapGround) noexcept {
@@ -751,6 +940,11 @@ void Sandbox::BeginTeleport(const vise_host_api_v1* host, vise::Vec3 pos, float 
         (void)streaming.load_scene_stop();
     }
     const bool useVeh = vehicle_.valid();
+    const vise::NativeHandle held = teleport_.active ? teleport_.target : vise::NativeHandle{};
+    if (held.valid() && !Same(held, useVeh ? vehicle_ : ped_) && !Same(held, noclipTarget_) &&
+        Entity(host, held).exists()) {
+        (void)Entity(host, held).freeze_entity_position(false);  // the interrupted teleport was holding it
+    }
     teleport_ = {};
     teleport_.active = true;
     teleport_.isVehicle = useVeh;
@@ -771,11 +965,11 @@ void Sandbox::BeginTeleport(const vise_host_api_v1* host, vise::Vec3 pos, float 
         }
         teleport_.loadScene = streaming.load_scene_start_sphere(pos, 60.0f, 0);
         snap_.status = "Loading the destination...";
-        if (teleport_.loadScene) {
+        if (teleport_.loadScene || snapGround) {
             return;
         }
     }
-    FinishTeleport(host);
+    FinishTeleport(host, pos.z, false, true);
 }
 
 void Sandbox::StepTeleport(const vise_host_api_v1* host, float dt) noexcept {
@@ -796,28 +990,29 @@ void Sandbox::StepTeleport(const vise_host_api_v1* host, float dt) noexcept {
     vise::game::Streaming streaming(host);
     (void)streaming.request_collision_at_coord(teleport_.pos);
     const bool loaded = !teleport_.loadScene || streaming.is_load_scene_loaded();
-    if ((loaded && teleport_.elapsedSec >= 0.05f) || teleport_.elapsedSec >= 3.0f) {
-        FinishTeleport(host);
+    const bool waited = teleport_.elapsedSec >= kTeleportSceneWaitSec;
+    if (!waited && (!loaded || teleport_.elapsedSec < 0.05f)) {
+        return;
+    }
+    if (!teleport_.snapGround) {
+        FinishTeleport(host, teleport_.pos.z, false, true);
+        return;
+    }
+    // Probing from the sky down always lands in the open, never inside a building or below the terrain.
+    const auto surface = FindSurface(host, teleport_.pos.x, teleport_.pos.y,
+                                     { 1000.0f, 500.0f, teleport_.pos.z + 50.0f, teleport_.pos.z + 2.0f });
+    if (surface && (surface->ground || waited)) {
+        const float clearance = teleport_.isVehicle && !surface->water ? 0.5f : 1.0f;
+        FinishTeleport(host, surface->z + clearance, surface->water, true);
+    } else if (teleport_.elapsedSec >= kTeleportSurfaceWaitSec) {
+        FinishTeleport(host, teleport_.pos.z, false, false);
     }
 }
 
-void Sandbox::FinishTeleport(const vise_host_api_v1* host) noexcept {
-    float z = teleport_.pos.z;
-    bool grounded = !teleport_.snapGround;
-    if (teleport_.snapGround) {
-        const World world(host);
-        for (const float probeZ : { teleport_.pos.z + 2.0f, teleport_.pos.z + 50.0f, 1000.0f, 500.0f }) {
-            const auto hit = world.get_ground_z_and_normal({ teleport_.pos.x, teleport_.pos.y, probeZ });
-            if (hit.has_value() && std::isfinite(hit->z)) {
-                z = hit->z + (teleport_.isVehicle ? 0.5f : 1.0f);
-                grounded = true;
-                break;
-            }
-        }
-    }
+void Sandbox::FinishTeleport(const vise_host_api_v1* host, float z, bool onWater, bool grounded) noexcept {
     const Entity target(host, teleport_.target);
     (void)target.set_coords_and_heading({ teleport_.pos.x, teleport_.pos.y, z }, teleport_.headingRad, false, false, 0.0f);
-    if (teleport_.isVehicle) {
+    if (teleport_.isVehicle && !onWater) {  // over water this would put it on the sea bed
         (void)Vehicle(host, teleport_.target).set_on_ground_properly();
     }
     if (!Same(teleport_.target, noclipTarget_)) {  // noclip keeps its own entity frozen

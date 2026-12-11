@@ -11,10 +11,11 @@
 | Category | What it does |
 |---|---|
 | **Player Options** | God mode, clear / lock wanted level, anti-gravity, super jump, sprint speed (1×–4×), no ragdoll / seatbelt, noclip / free-fly, clean player, heal + refill armour |
-| **Vehicle Spawner** | Spawn by model name or from a browser (Super, Sports, Muscle, Bikes, Helicopters, Boats), spawn-inside and despawn-previous, repair, wash, flip upright, instant brake, vehicle god mode, engine power (1×–10×), eight colour presets |
+| **Vehicle Spawner** | Spawn by model name or from a browser (Super, Sports, Muscle, Bikes, Helicopters, Boats), spawn-inside and despawn-previous, repair, wash, flip upright, instant brake, vehicle god mode, engine power (1×–10×), car flight (Normal / Fast / Supersonic), eight colour presets |
 | **Weapon Loadout** | Remove all weapons, give any of 88 weapons, targeting mode, infinite ammo, no reload, explosive ammo |
 | **World & Time** | Weather, time of day, freeze clock, slow motion (0.1×–1.0×), traffic and pedestrian density (0×–2×), clear area (100 m) |
-| **Teleport Manager** | Map waypoint or 13 built-in landmarks (ground-snapped), nudge forward / up 5 m, saved and named locations (`VImenuWaypoints.ini`) |
+| **Teleport Manager** | Map waypoint or 13 built-in landmarks (snapped to the ground or water surface), nudge forward / up 5 m, saved and named locations (`VImenuWaypoints.ini`) |
+| **Currency / ATM** | Adds a fixed amount to the active character's cash: $10,000, $100,000, $1,000,000 or $10,000,000, capped at $999,999,999 |
 | **Settings & Bindings** | Live key rebinding, controller combo, theme presets and RGB accents, overlay scale / opacity / rows / position, startup defaults, noclip speed and sprint cap, active runtime. Stored in `VImenu.ini` |
 
 Mouse, keyboard and XInput controllers are all supported.
@@ -86,6 +87,6 @@ The plugin is `build/Release/VImenu.asi`; the release zip lands in `dist/`. Desi
 
 ## Credits & licenses
 
-- Native bridge (native discovery, invoker, fault guard, script-thread hook, SDK headers), plus the super-jump, vehicle-spawn, weapon-grant and paint-preset routines: derived from **[letilav0/VISE](https://github.com/letilav0/VISE)** (MIT).
+- Native bridge (native discovery, invoker, fault guard, script-thread hook, SDK headers), plus the super-jump, vehicle-spawn, weapon-grant, paint-preset and cash routines: derived from **[letilav0/VISE](https://github.com/letilav0/VISE)** (MIT).
 - Teleport streaming and ground-snap design: derived from **[CaullenOmdahl/vi-spectator-cam](https://github.com/CaullenOmdahl/vi-spectator-cam)** (MIT).
 - Full MIT texts: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

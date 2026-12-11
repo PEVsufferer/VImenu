@@ -92,6 +92,7 @@ struct FlyInput {
     float right = 0.0f;
     float up = 0.0f;
     bool boost = false;
+    float pitch = 0.0f;  // vehicle flight only: nose up (+) / down (-)
 };
 
 struct FlyHardware {
@@ -101,6 +102,9 @@ struct FlyHardware {
     bool ctrl = false;   // speed boost
     int16_t stickX = 0;  // left stick
     int16_t stickY = 0;
+    bool num8 = false;    // nose down
+    bool num5 = false;    // nose up
+    int16_t stickRY = 0;  // right stick: pitch
     uint8_t leftTrigger = 0;   // down
     uint8_t rightTrigger = 0;  // up
     uint16_t padButtons = 0;   // left stick click boosts
@@ -127,6 +131,7 @@ inline FlyInput MapFlyInput(const FlyHardware& hw) {
     out.up = std::clamp((hw.space ? 1.0f : 0.0f) - (hw.shift ? 1.0f : 0.0f) + trigger(hw.rightTrigger) -
                             trigger(hw.leftTrigger), -1.0f, 1.0f);
     out.boost = hw.ctrl || (hw.padButtons & 0x0040u) != 0;  // XINPUT_GAMEPAD_LEFT_THUMB
+    out.pitch = std::clamp((hw.num5 ? 1.0f : 0.0f) - (hw.num8 ? 1.0f : 0.0f) + axis(hw.stickRY), -1.0f, 1.0f);
     return out;
 }
 

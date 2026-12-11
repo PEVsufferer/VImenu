@@ -1,6 +1,7 @@
 #include "config.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <cwchar>
 #include <cwctype>
@@ -51,7 +52,7 @@ void ReadFloat(const std::wstring& ini, const wchar_t* sec, const wchar_t* key, 
     const std::wstring s = ReadIniString(ini, sec, key);
     wchar_t* end = nullptr;
     const float v = std::wcstof(s.c_str(), &end);
-    if (!s.empty() && end != s.c_str()) {
+    if (!s.empty() && end != s.c_str() && !std::isnan(v)) {
         out = std::clamp(v, lo, hi);
     }
 }
@@ -79,7 +80,7 @@ void ReadPadCode(const std::wstring& ini, const wchar_t* sec, const wchar_t* key
     }
     wchar_t* end = nullptr;
     const unsigned long v = std::wcstoul(s.c_str(), &end, 0);
-    if (end != s.c_str() && v > 0 && v <= 0xFFFFu) {
+    if (end != s.c_str() && v <= 0xFFFFu) {  // 0 is the "Disabled" combo
         out = static_cast<uint32_t>(v);
     }
 }

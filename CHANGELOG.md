@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **Car Flight** on the Vehicle page with Normal, Fast and Supersonic speeds: W / S or left stick thrust, A / D turn, Num 8 / Num 5 or right stick pitch, Space / RT up, Shift / LT down.
+- **Currency / ATM** page with four fixed amounts. The balance before and after is shown and logged.
+
+### Fixed
+- Vehicles spawn ahead of where the player is when the model has loaded, not where they were when it was requested, and snap to the ground.
+- Spawn Inside seats the player directly and no longer mistakes walking up to the vehicle for sitting in it. The replaced vehicle is removed even when seating fails.
+- Teleports land on the highest ground or the water surface, and wait for terrain to stream in instead of dropping the player into it.
+- Paint presets replace the paint already on the vehicle, no longer overwrite the primary colour with the secondary one, and work on the last spawned vehicle when on foot.
+- Engine power, God Mode and ammo effects no longer stay on a vehicle or character you have left, and a second teleport releases the entity the first one froze.
+- Losing the graphics device or swap chain with the menu open no longer leaves game input blocked.
+- The "Disabled" controller combo now survives a reload, and `nan` in `VImenu.ini` is ignored.
+
 ## v1.1.0
 
 ### Changed

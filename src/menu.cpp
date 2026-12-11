@@ -23,9 +23,10 @@ namespace vc::Menu {
 namespace {
 
 // Main menu, then one drill-down page per category.
-enum Page : int { kMain = -1, kPlayer = 0, kVehicle, kWeapons, kWorld, kTeleport, kSettings, kPageCount };
+enum Page : int { kMain = -1, kPlayer = 0, kVehicle, kWeapons, kWorld, kTeleport, kCurrency, kSettings,
+                  kPageCount };
 constexpr const char* kPageNames[kPageCount] = { "PLAYER OPTIONS", "VEHICLE SPAWNER", "WEAPON LOADOUT", "WORLD & TIME",
-                                                 "TELEPORT MANAGER", "SETTINGS & BINDINGS" };
+                                                 "TELEPORT MANAGER", "CURRENCY / ATM", "SETTINGS & BINDINGS" };
 
 enum class Badge { None, On, Off, Chevron, Action };
 
@@ -489,9 +490,16 @@ std::vector<RowDef> BuildRows(SandboxToggles& t, const SandboxSnapshot& snap) {
             rows.push_back(Toggle("Vehicle God Mode", t.vehInvincible, "The vehicle you drive takes no damage."));
             rows.push_back(Multiplier("Engine Power", t.vehPowerMult, 1.0f, 10.0f, 0.5f,
                                       "Torque and top speed multiplier for the vehicle you drive (1x - 10x)."));
+            rows.push_back(Toggle("Car Flight", t.carFlight,
+                                  "Fly the vehicle you sit in: W / S or left stick thrust, A / D turn, Num 8 / 5 or right "
+                                  "stick pitch, Space / RT up, Shift / LT down. Hovers when you let go."));
+            rows.push_back(Stepper("Flight Speed", kFlightPresets[t.flightPreset].name,
+                                   "Left/Right picks the Car Flight speed.", t.flightPreset,
+                                   static_cast<int>(std::size(kFlightPresets))));
             const int count = static_cast<int>(std::size(kPaintPresets));
             RowDef paint = Value("Paint Preset", std::string("< ") + kPaintPresets[g_paintPreset].name + " >",
-                                 "Left/Right picks a primary + secondary colour preset, A paints your vehicle.",
+                                 "Left/Right picks a primary + secondary colour preset, A paints your vehicle "
+                                 "(on foot: the one you spawned last).",
                                  [count](const RowInput& in) {
                                      if (in.adjust != 0) {
                                          g_paintPreset = (g_paintPreset + in.adjust + count) % count;
@@ -599,6 +607,16 @@ std::vector<RowDef> BuildRows(SandboxToggles& t, const SandboxSnapshot& snap) {
                     }
                 };
                 rows.push_back(std::move(r));
+            }
+            break;
+        }
+        case kCurrency: {
+            constexpr const char* kLabels[] = { "Add $10,000", "Add $100,000", "Add $1,000,000", "Add $10,000,000" };
+            static_assert(std::size(kLabels) == std::size(kCashPresets));
+            for (int i = 0; i < static_cast<int>(std::size(kLabels)); ++i) {
+                rows.push_back(Action(kLabels[i], "ADD",
+                                      "Adds this amount to the active character's cash (up to $999,999,999).",
+                                      [i] { Send(SandboxCmd::AddCash, i); }));
             }
             break;
         }

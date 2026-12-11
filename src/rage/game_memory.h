@@ -1,8 +1,8 @@
 #pragma once
 
 // Engine-internal entry points of the one supported build (the PE fingerprint rage_runtime
-// verifies before attaching): vehicle creation queue, weapon inventory transactions and the
-// vehicle paint catalog. Adapted from letilav0/VISE (plugins/vise-menu/src/scarlett_runtime.cpp)
+// verifies before attaching): vehicle creation queue, weapon inventory transactions, the player's
+// wallet and the vehicle paint catalog. Adapted from letilav0/VISE (plugins/vise-menu/src/scarlett_runtime.cpp)
 // Copyright (c) 2026 letilav0 - Licensed under the MIT License.
 
 #include "vise_sdk.h"
@@ -52,6 +52,14 @@ int FindSpawnedVehicle(const vise_host_api_v1* host,
 
 // Grants one weapon through the ped inventory transaction queue. False if refused.
 bool SubmitWeaponAcquire(uintptr_t imageBase, vise::NativeHandle ped, uint32_t weaponKey, uint32_t ammo) noexcept;
+
+inline constexpr int64_t kMaxCash = 999'999'999;  // highest balance a preset can reach
+
+// balance + delta, stopped at kMaxCash. A balance already above the cap, or a delta <= 0, is left alone. Pure.
+int64_t AddCashClamped(int64_t balance, int64_t delta) noexcept;
+// Adds to the active character's wallet. False when the wallet cannot be read or written;
+// before / after hold the balance read back around the write.
+bool AddWalletCash(uintptr_t imageBase, int64_t delta, int64_t& before, int64_t& after) noexcept;
 
 // Every purchasable paint mod item with its RGB and slot (empty when the catalog is unreadable).
 std::vector<PaintItem> EnumeratePaints(const vise_host_api_v1* host, uintptr_t imageBase);

@@ -20,6 +20,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -341,6 +342,31 @@ struct MockWorld {
     int scriptedMultCalls = 0;
     int scriptedResets = 0;
     float lastForwardSpeed = -1.0f;
+    // Seating, surfaces, paint, flight.
+    bool entering = false;  // "using" the vehicle (walking up to it) but not inside yet
+    float heading = 0.0f;
+    bool hasGround = true;
+    bool hasWater = false;
+    float waterZ = 0.0f;
+    bool sceneStarts = true;
+    vise::NativeHandle otherVeh{};  // a vehicle the player left behind
+    float topSpeedPct = 0.0f;
+    float otherTopSpeedPct = 0.0f;
+    int vehDeletes = 0;
+    int otherVehDeletes = 0;
+    bool otherInvincible = false;
+    bool otherInfAmmo = false;
+    bool otherFrozen = false;
+    bool vehGravity = true;
+    bool vehEntityGravity = true;
+    bool pedGravity = true;
+    vise::Vec3 vehRot{};
+    int rotationSets = 0;
+    uint32_t paintSlot1 = 0u;
+    uint32_t paintSlot2 = 0u;
+    bool paintSlotSticky = false;  // an occupied slot refuses a new item until the old one is removed
+    vise::NativeHandle paintedVeh{};
+    std::string log;
 };
 
 float ArgF(uint64_t cell) {
@@ -377,7 +403,108 @@ vise_status_t VISE_CALL MockInvokeNative(void* user, uint64_t hash, vise_native_
     namespace N = vise::natives;
     const vise::NativeHandle h{ ctx->args[0], ctx->args[1] };
     const bool isVeh = h.lo == m->vehHandle.lo && h.hi == m->vehHandle.hi;
+    const bool isOtherVeh = m->otherVeh.valid() && h.lo == m->otherVeh.lo;
+    const bool isOtherPed = m->otherPed.valid() && h.lo == m->otherPed.lo;
+    const bool inside = m->inVehicle && !m->entering;
+    // Paint items in the fake catalogue: slot digit in the top byte, RGB below.
+    auto paintSlotOf = [m](uint32_t item) -> uint32_t& {
+        return (item >> 24u) == 2u ? m->paintSlot2 : m->paintSlot1;
+    };
     switch (hash) {
+        case N::PED::IS_PED_IN_ANY_VEHICLE:
+            ReturnBool(ctx, inside);
+            return VISE_OK;
+        case N::PED::IS_PED_IN_VEHICLE:
+            ReturnBool(ctx, inside && ctx->args[2] == m->vehHandle.lo);
+            return VISE_OK;
+        case N::ENTITY::GET_ENTITY_HEADING:
+            ctx->return_count = 1u;
+            ctx->returns[0] = std::bit_cast<uint32_t>(m->heading);
+            return VISE_OK;
+        case N::ENTITY::SET_ENTITY_INVINCIBLE:
+            if (isOtherPed) {
+                m->otherInvincible = ctx->args[2] != 0u;
+            }
+            return VISE_OK;
+        case N::WEAPON::SET_PED_INFINITE_AMMO_CLIP:
+            if (isOtherPed) {
+                m->otherInfAmmo = ctx->args[2] != 0u;
+            }
+            return VISE_OK;
+        case N::VEHICLE::MODIFY_VEHICLE_TOP_SPEED:
+            (isOtherVeh ? m->otherTopSpeedPct : m->topSpeedPct) = ArgF(ctx->args[2]);
+            return VISE_OK;
+        case N::VEHICLE::SET_VEHICLE_CHEAT_POWER_INCREASE:
+            return VISE_OK;
+        case N::ENTITY::DELETE_ENTITY: {
+            const auto* target = reinterpret_cast<const vise::NativeHandle*>(static_cast<uintptr_t>(ctx->args[0]));
+            if (target->lo == m->vehHandle.lo) {
+                ++m->vehDeletes;
+            } else if (m->otherVeh.valid() && target->lo == m->otherVeh.lo) {
+                ++m->otherVehDeletes;
+            }
+            return VISE_OK;
+        }
+        case N::ENTITY::SET_ENTITY_HAS_GRAVITY:
+            (isVeh ? m->vehEntityGravity : m->pedGravity) = ctx->args[2] != 0u;
+            return VISE_OK;
+        case N::VEHICLE::SET_VEHICLE_GRAVITY:
+            m->vehGravity = ctx->args[2] != 0u;
+            return VISE_OK;
+        case N::ENTITY::GET_ENTITY_ROTATION:
+            PackVec3Returns(ctx, m->vehRot);
+            return VISE_OK;
+        case N::ENTITY::SET_ENTITY_ROTATION:
+            m->vehRot = UnpackVec3Args(ctx->args + 2);
+            ++m->rotationSets;
+            return VISE_OK;
+        case N::WATER::GET_WATER_HEIGHT:
+            if (m->hasWater) {
+                *reinterpret_cast<float*>(static_cast<uintptr_t>(ctx->args[2])) = m->waterZ;
+            }
+            ReturnBool(ctx, m->hasWater);
+            return VISE_OK;
+        case N::VEHICLE::SET_VEHICLE_MOD_KIT:
+            return VISE_OK;
+        case N::VEHICLE::_GET_PURCHASABLE_PAINT_RGB: {
+            const auto item = static_cast<uint32_t>(ctx->args[0]);
+            for (int i = 0; i < 3; ++i) {
+                *reinterpret_cast<int32_t*>(static_cast<uintptr_t>(ctx->args[1 + i])) =
+                    static_cast<int32_t>((item >> (16 - 8 * i)) & 0xFFu);
+            }
+            ReturnBool(ctx, true);
+            return VISE_OK;
+        }
+        case N::VEHICLE::_GET_VEHICLE_MOD_ITEM_SLOT:
+            ctx->return_count = 1u;
+            ctx->returns[0] = (static_cast<uint32_t>(ctx->args[0]) >> 24u) == 2u ? vc::rage::mem::kSlotPaint2
+                                                                                 : vc::rage::mem::kSlotPaint1;
+            return VISE_OK;
+        case N::VEHICLE::_ADD_MOD_ITEM_TO_VEHICLE: {
+            const auto item = static_cast<uint32_t>(ctx->args[2]);
+            if (uint32_t& slot = paintSlotOf(item); slot == 0u || !m->paintSlotSticky) {
+                slot = item;
+            }
+            m->paintedVeh = h;
+            return VISE_OK;
+        }
+        case N::VEHICLE::_REMOVE_MOD_ITEM_FROM_VEHICLE: {
+            const auto item = static_cast<uint32_t>(ctx->args[2]);
+            if (uint32_t& slot = paintSlotOf(item); slot == item) {
+                slot = 0u;
+            }
+            return VISE_OK;
+        }
+        case N::VEHICLE::_IS_MOD_INSTALLED_ON_VEHICLE: {
+            const auto item = static_cast<uint32_t>(ctx->args[2]);
+            ReturnBool(ctx, item != 0u && paintSlotOf(item) == item);
+            return VISE_OK;
+        }
+        case N::VEHICLE::_GET_CURRENT_MOD_ITEM_IN_SLOT_ON_VEHICLE:
+            ctx->return_count = 1u;
+            ctx->returns[0] = static_cast<uint32_t>(ctx->args[2]) == vc::rage::mem::kSlotPaint2 ? m->paintSlot2
+                                                                                               : m->paintSlot1;
+            return VISE_OK;
         case N::PLAYER::GET_PLAYER_PED:
         case N::PLAYER::PLAYER_PED_ID:
             ctx->return_count = 2u;
@@ -395,7 +522,7 @@ vise_status_t VISE_CALL MockInvokeNative(void* user, uint64_t hash, vise_native_
             return VISE_OK;
         case N::ENTITY::DOES_ENTITY_EXIST:
             ReturnBool(ctx, (h.lo == m->pedHandle.lo && m->playerValid) || (isVeh && (m->inVehicle || m->vehExists)) ||
-                                (m->otherPed.valid() && h.lo == m->otherPed.lo));
+                                isOtherPed || isOtherVeh);
             return VISE_OK;
         case N::ENTITY::GET_ENTITY_COORDS:
             PackVec3Returns(ctx, isVeh ? m->vehPos : m->pedPos);
@@ -432,7 +559,7 @@ vise_status_t VISE_CALL MockInvokeNative(void* user, uint64_t hash, vise_native_
             ++m->modelReleases;
             return VISE_OK;
         case N::ENTITY::FREEZE_ENTITY_POSITION:
-            m->frozen = ctx->args[2] != 0u;
+            (isOtherVeh ? m->otherFrozen : m->frozen) = ctx->args[2] != 0u;
             return VISE_OK;
         case N::ENTITY::_SET_ENTITY_COORDS_AND_HEADING_NO_OFFSET:
         case N::ENTITY::SET_ENTITY_COORDS_NO_OFFSET:
@@ -571,7 +698,7 @@ vise_status_t VISE_CALL MockInvokeNative(void* user, uint64_t hash, vise_native_
             return VISE_OK;
         case N::STREAMING::IS_LOAD_SCENE_LOADED:
         case N::STREAMING::LOAD_SCENE_START_SPHERE:
-            ReturnBool(ctx, true);
+            ReturnBool(ctx, m->sceneStarts);
             return VISE_OK;
         case N::STREAMING::LOAD_SCENE_STOP:
             ++m->loadSceneStops;
@@ -580,6 +707,10 @@ vise_status_t VISE_CALL MockInvokeNative(void* user, uint64_t hash, vise_native_
             return VISE_OK;
         case N::MISC::GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD:
             ++m->groundProbes;
+            if (!m->hasGround) {
+                ReturnBool(ctx, false);
+                return VISE_OK;
+            }
             if (auto* gz = reinterpret_cast<float*>(static_cast<uintptr_t>(ctx->args[2]))) {
                 *gz = m->groundZResult;
             }
@@ -610,6 +741,9 @@ vise_host_api_v1 MakeMockHost(MockWorld& world) {
     host.ctx = &world;
     host.invoke_native = &MockInvokeNative;
     host.query_capability = &MockQueryCap;
+    host.log = [](void* ctx, vise_log_level_t, vise_str_view_t msg) {
+        static_cast<MockWorld*>(ctx)->log.append(msg.data, msg.len).push_back('\n');
+    };
     return host;
 }
 
@@ -884,6 +1018,13 @@ void TestConfig() {
         vc::ControlsConfig off{};
         vc::ApplyPadCombo(off, 3);
         CHECK(off.padChordMod == 0 && off.padToggleMenu == 0 && vc::PadComboIndex(off) == 3);
+        vc::Config noPad{};
+        noPad.controls = off;
+        CHECK(vc::SaveConfig(dir2, noPad));
+        CHECK(vc::PadComboIndex(vc::LoadOrCreateConfig(dir2).controls) == 3);  // Disabled stays disabled
+
+        WritePrivateProfileStringW(L"hud", L"menu_scale", L"nan", vc::GetIniPath(dir2).c_str());
+        CHECK(Near(vc::LoadOrCreateConfig(dir2).menuScale, vc::Config{}.menuScale));
 
         std::filesystem::remove_all(dir2);
     }
@@ -1299,10 +1440,11 @@ void TestSandboxAdditions() {
         sb.SeatPlayerIn(&host, world.vehHandle);
         CHECK(world.warpCalls == 1 && sb.Snapshot().busy == false);  // busy is refreshed on the next tick
         sb.Tick(&host, 0u, {}, none, 0.1f);
-        CHECK(sb.Snapshot().busy && world.seatCalls == 0);
-        sb.Tick(&host, 0u, {}, none, 0.2f);  // the warp task was not enough: seat the ped directly
-        CHECK(world.seatCalls == 1);
-        world.inVehicle = true;  // the game now agrees
+        CHECK(sb.Snapshot().busy && world.seatCalls == 1);  // seated directly on the very first tick
+        world.inVehicle = world.entering = true;  // "using" the vehicle is not the same as sitting in it
+        sb.Tick(&host, 0u, {}, none, 0.2f);
+        CHECK(sb.Snapshot().busy && world.seatCalls == 2);
+        world.entering = false;  // the game now agrees
         sb.Tick(&host, 0u, {}, none, 0.1f);
         sb.Tick(&host, 0u, {}, none, 0.1f);
         CHECK(!sb.Snapshot().busy);
@@ -1319,7 +1461,7 @@ void TestSandboxAdditions() {
         CHECK(stuck.warpCalls == 0);
         stuck.vehExists = true;
         sb2.SeatPlayerIn(&host2, stuck.vehHandle);
-        for (int i = 0; i < 25; ++i) {
+        for (int i = 0; i < 45; ++i) {
             sb2.Tick(&host2, 0u, {}, none, 0.1f);
         }
         CHECK(!sb2.Snapshot().busy && sb2.Snapshot().status == "Spawned, but could not seat the player");
@@ -1433,6 +1575,536 @@ void TestSandboxAdditions() {
 
 // ------------------------------------------------------------------ Curated tables
 
+// A stand-in for the mapped engine image: reserved address space with only the pages the sandbox touches.
+// Engine routines are jumps to the functions below, so the real request building and reading code runs.
+struct FakeImage {
+    static constexpr size_t kSize = 0x0B000000u;
+    uint8_t* base = nullptr;
+
+    FakeImage() { base = static_cast<uint8_t*>(VirtualAlloc(nullptr, kSize, MEM_RESERVE, PAGE_NOACCESS)); }
+    ~FakeImage() { VirtualFree(base, 0, MEM_RELEASE); }
+    FakeImage(const FakeImage&) = delete;
+    FakeImage& operator=(const FakeImage&) = delete;
+
+    uintptr_t Addr() const { return reinterpret_cast<uintptr_t>(base); }
+    template <typename T>
+    void Put(size_t rva, const T& v) {
+        VirtualAlloc(base + rva, sizeof(T), MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+        std::memcpy(base + rva, &v, sizeof(T));
+    }
+    template <typename Fn>
+    void Jump(size_t rva, Fn* fn) {
+        const uint8_t head[2] = { 0x48u, 0xB8u };  // mov rax, imm64
+        const uint8_t tail[2] = { 0xFFu, 0xE0u };  // jmp rax
+        VirtualAlloc(base + rva, 16u, MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+        std::memcpy(base + rva, head, 2u);
+        std::memcpy(base + rva + 2u, &fn, 8u);
+        std::memcpy(base + rva + 10u, tail, 2u);
+    }
+};
+
+struct FakePool {
+    uintptr_t storage;
+    uint32_t stride, capacity, used, reserved;
+    uintptr_t pages;
+    uint64_t freeHead;
+    uintptr_t slots;
+    uint32_t mask, padding;
+};
+
+// State behind the fake engine routines.
+MockWorld* g_engineWorld = nullptr;
+alignas(16) uint8_t g_poolStorage[0x400]{};
+uint32_t g_poolSlots[4]{};
+alignas(16) uint8_t g_archetype[0x80]{};
+FakePool g_pool{};
+vise::Vec3 g_spawnPos{};
+float g_spawnHeading = 0.0f;
+int g_spawnSubmits = 0;
+int64_t g_walletItem[4]{};  // the quantity is the fourth qword
+bool g_hasWallet = true;
+
+uint32_t FakeSubmitVehicle(const uint8_t* req, const void*, int* status) {
+    std::memcpy(&g_spawnPos, req + 0x20, sizeof(float) * 3u);
+    std::memcpy(&g_spawnHeading, req + 0x30, sizeof(float));
+    ++g_spawnSubmits;
+    const uintptr_t archetype = reinterpret_cast<uintptr_t>(g_archetype);
+    std::memcpy(g_archetype + 0x60, req, sizeof(uint64_t));
+    g_poolStorage[0x100 + 0x30] = 2u;  // slot 1 becomes a vehicle
+    std::memcpy(g_poolStorage + 0x100 + 0x20, &archetype, sizeof(archetype));
+    ++g_poolSlots[1];
+    g_engineWorld->vehExists = true;
+    g_engineWorld->vehPos = g_spawnPos;
+    *status = 5;
+    return 1u;
+}
+
+void FakeEntityToGuid(void*, vise::NativeHandle* out, int) {
+    *out = g_engineWorld->vehHandle;
+}
+
+void* FakeLocalInventory() {
+    return g_walletItem;
+}
+
+const void* FakeItemDef(uint32_t pathset) {
+    return pathset == 0x96F2DE61u ? g_walletItem : nullptr;  // wallet only
+}
+
+struct FakeFindCtx {
+    void** outItem;
+    uint32_t keyFilter, nameHash;
+    uint8_t pad[0x40];
+    uintptr_t callback;
+};
+static_assert(offsetof(FakeFindCtx, callback) == 0x50);
+
+void FakeForEach(void*, const void*, FakeFindCtx* ctx) {
+    if (g_hasWallet && ctx->nameHash == 0x7C407083u && ctx->callback != 0u) {
+        *ctx->outItem = g_walletItem;
+    }
+}
+
+void FakeFindFirst() {}
+
+void InstallFakeSpawner(FakeImage& img, MockWorld& world) {
+    g_engineWorld = &world;
+    std::memset(g_poolStorage, 0, sizeof(g_poolStorage));
+    std::memset(g_poolSlots, 0, sizeof(g_poolSlots));
+    g_spawnSubmits = 0;
+    g_pool = { reinterpret_cast<uintptr_t>(g_poolStorage), 0x100u, 4u, 0u, 0u, 0u, 0u,
+               reinterpret_cast<uintptr_t>(g_poolSlots), 0x1FFFFu, 0u };
+    img.Put(0x0ABBE8C8u, reinterpret_cast<uintptr_t>(&g_pool));
+    img.Jump(0x04ABE250u, &FakeSubmitVehicle);
+    img.Jump(0x002A6520u, &FakeEntityToGuid);
+    world.modelValid = world.modelVehicle = world.modelLoaded = true;
+}
+
+vc::SandboxCommand SpawnCmd() {
+    vc::SandboxCommand c = Cmd(vc::SandboxCmd::SpawnVehicle);
+    c.text = "testcar";
+    return c;
+}
+
+void TestSpawnPlacementAndSeat() {
+    const std::vector<vc::SandboxCommand> none;
+    FakeImage img;
+
+    // The spawn point is worked out when the vehicle is created, 5 m ahead of where the player is by then:
+    // a player who kept running while the model loaded must not find it behind them.
+    {
+        MockWorld world{};
+        InstallFakeSpawner(img, world);
+        world.groundZResult = 29.0f;
+        world.modelLoaded = false;
+        const vise_host_api_v1 host = MakeMockHost(world);
+        vc::Sandbox sb;
+        sb.Tick(&host, img.Addr(), {}, { SpawnCmd() }, 0.016f);
+        world.pedPos = { 10.0f, 60.0f, 30.0f };  // ran 40 m north meanwhile, then turned west
+        world.heading = vise::game::kPi * 0.5f;
+        world.modelLoaded = true;
+        sb.Tick(&host, img.Addr(), {}, none, 0.11f);
+        CHECK(g_spawnSubmits == 1);
+        CHECK(Near(g_spawnPos.x, 5.0f, 0.01f) && Near(g_spawnPos.y, 60.0f, 0.01f));
+        CHECK(Near(g_spawnPos.z, 29.5f, 0.01f));  // snapped to the ground
+        CHECK(Near(g_spawnHeading, world.heading));
+
+        // Spawn Inside: seated on the same tick the vehicle shows up, model released.
+        sb.Tick(&host, img.Addr(), {}, none, 0.11f);
+        CHECK(world.seatCalls == 1 && world.modelReleases == 1);
+        CHECK(sb.Snapshot().status == "Spawned testcar");
+    }
+
+    // From inside a vehicle the new one needs more room; ground far off the player's level is ignored.
+    {
+        MockWorld world{};
+        InstallFakeSpawner(img, world);
+        world.inVehicle = true;
+        world.vehPos = { 0.0f, 0.0f, 30.0f };
+        world.groundZResult = 300.0f;
+        const vise_host_api_v1 host = MakeMockHost(world);
+        vc::Sandbox sb;
+        sb.Tick(&host, img.Addr(), {}, { SpawnCmd() }, 0.11f);
+        CHECK(Near(g_spawnPos.y, 9.0f, 0.01f) && Near(g_spawnPos.z, 30.5f, 0.01f));
+    }
+
+    // Spawn Inside off: nobody is seated.
+    {
+        MockWorld world{};
+        InstallFakeSpawner(img, world);
+        const vise_host_api_v1 host = MakeMockHost(world);
+        vc::Sandbox sb;
+        vc::SandboxToggles t{};
+        t.spawnInside = false;
+        sb.Tick(&host, img.Addr(), t, { SpawnCmd() }, 0.11f);
+        sb.Tick(&host, img.Addr(), t, none, 0.11f);
+        CHECK(sb.Snapshot().status == "Spawned testcar" && world.seatCalls == 0 && world.warpCalls == 0);
+    }
+
+    // The vehicle being replaced is deleted even when seating never succeeds.
+    {
+        MockWorld world{};
+        world.otherVeh = { 0x111ULL, 0x222ULL };
+        world.vehExists = true;
+        const vise_host_api_v1 host = MakeMockHost(world);
+        vc::Sandbox sb;
+        sb.Tick(&host, 0u, {}, none, 0.016f);
+        sb.SeatPlayerIn(&host, world.vehHandle, world.otherVeh);
+        for (int i = 0; i < 45; ++i) {
+            sb.Tick(&host, 0u, {}, none, 0.1f);
+        }
+        CHECK(world.otherVehDeletes == 1 && world.vehDeletes == 0);
+    }
+}
+
+void TestTeleportSurface() {
+    const std::vector<vc::SandboxCommand> none;
+    const vc::SandboxCommand go = Cmd(vc::SandboxCmd::GoLandmark);
+    auto run = [&](MockWorld& world, float seconds) {
+        const vise_host_api_v1 host = MakeMockHost(world);
+        vc::Sandbox sb;
+        sb.Tick(&host, 0u, {}, { go }, 0.016f);
+        for (float s = 0.0f; s < seconds && sb.Snapshot().busy; s += 0.1f) {
+            sb.Tick(&host, 0u, {}, none, 0.1f);
+        }
+        return sb.Snapshot();
+    };
+
+    // Over water the player lands above the surface, not on the sea bed.
+    {
+        MockWorld world{};
+        world.groundZResult = -20.0f;
+        world.hasWater = true;
+        world.waterZ = 2.0f;
+        CHECK(!run(world, 2.0f).busy);
+        CHECK(Near(world.pedPos.z, 3.0f, 0.01f));
+        CHECK(!world.frozen);
+    }
+    // Water below dry land is ignored.
+    {
+        MockWorld world{};
+        world.groundZResult = 12.0f;
+        world.hasWater = true;
+        world.waterZ = 2.0f;
+        (void)run(world, 2.0f);
+        CHECK(Near(world.pedPos.z, 13.0f, 0.01f));
+    }
+    // A hit far below the map is the void, not ground.
+    {
+        MockWorld world{};
+        world.groundZResult = -190.0f;
+        CHECK(run(world, 2.0f).busy && world.frozen);
+    }
+    // Terrain that has not streamed in yet: stay frozen and keep probing instead of dropping into it.
+    {
+        MockWorld world{};
+        world.hasGround = false;
+        const vise_host_api_v1 host = MakeMockHost(world);
+        vc::Sandbox sb;
+        sb.Tick(&host, 0u, {}, { go }, 0.016f);
+        for (int i = 0; i < 40; ++i) {
+            sb.Tick(&host, 0u, {}, none, 0.1f);
+        }
+        CHECK(sb.Snapshot().busy && world.frozen && Near(world.pedPos.z, 30.0f));
+        world.hasGround = true;
+        sb.Tick(&host, 0u, {}, none, 0.1f);
+        CHECK(!sb.Snapshot().busy && !world.frozen && Near(world.pedPos.z, 45.0f, 0.01f));
+    }
+    // The scene loader refusing to start must not skip the wait either; no surface at all gives up honestly.
+    {
+        MockWorld world{};
+        world.sceneStarts = false;
+        world.hasGround = false;
+        CHECK(run(world, 1.0f).busy);
+        const vc::SandboxSnapshot end = run(world, 20.0f);
+        CHECK(!end.busy && !world.frozen && end.status.find("no ground found") != std::string::npos);
+    }
+    // A second teleport that moves a different entity releases the first one.
+    {
+        MockWorld world{};
+        world.hasGround = false;
+        world.inVehicle = true;
+        const vise_host_api_v1 host = MakeMockHost(world);
+        vc::Sandbox sb;
+        sb.Tick(&host, 0u, {}, { go }, 0.016f);
+        CHECK(world.frozen);
+        world.otherVeh = world.vehHandle;  // the player got out of the frozen vehicle
+        world.vehHandle = { 0x777ULL, 0x888ULL };
+        world.otherFrozen = true;
+        world.inVehicle = false;
+        sb.Tick(&host, 0u, {}, { go }, 0.016f);
+        CHECK(!world.otherFrozen);
+    }
+}
+
+void TestPaint() {
+    const std::vector<vc::SandboxCommand> none;
+    FakeImage img;
+    // Mod item catalogue: header -> offsets -> items carrying the paint trait. Hash = slot digit + RGB.
+    constexpr size_t kDb = 0x00100000u;
+    auto catalog = [&](const std::vector<uint32_t>& hashes) {
+        img.Put(0x0AB83EC0u, img.Addr() + kDb);
+        img.Put(0x0AB83EB8u, img.Addr() + kDb + 0x100u);
+        img.Put(kDb + 0x114u, static_cast<uint32_t>(hashes.size()));
+        img.Put(kDb + 0x118u, img.Addr() + kDb + 0x200u);
+        img.Put(kDb + 0x300u, uint32_t{ 0x03u });  // the trait list: paint
+        for (size_t i = 0; i < hashes.size(); ++i) {
+            const size_t rel = 0x400u + i * 0x80u;
+            img.Put(kDb + 0x200u + i * 4u, static_cast<uint32_t>(rel));
+            img.Put(kDb + rel + 0x19u, uint8_t{ 1u });
+            img.Put(kDb + rel + 0x20u, hashes[i]);
+            img.Put(kDb + rel + 0x2Cu, uint32_t{ 1u });
+            img.Put(kDb + rel + 0x50u, img.Addr() + kDb + 0x300u);
+        }
+    };
+    vc::SandboxCommand paint = Cmd(vc::SandboxCmd::PaintVehicle);
+    paint.a = 5;  // red over near-black
+
+    // Primary and secondary both land, also when the slots already hold another colour.
+    {
+        catalog({ 0x01C81D25u, 0x010000FFu, 0x021E1E24u, 0x0200FF00u });
+        MockWorld world{};
+        world.inVehicle = true;
+        world.paintSlot1 = 0x010000FFu;
+        world.paintSlot2 = 0x0200FF00u;
+        world.paintSlotSticky = true;
+        const vise_host_api_v1 host = MakeMockHost(world);
+        vc::Sandbox sb;
+        sb.Tick(&host, img.Addr(), {}, { paint }, 0.016f);
+        CHECK(world.paintSlot1 == 0x01C81D25u && world.paintSlot2 == 0x021E1E24u);
+        CHECK(sb.Snapshot().status == "Paint: Racing Red");
+    }
+    // A catalogue without secondary paints must not overwrite the primary with the secondary colour.
+    {
+        catalog({ 0x01C81D25u, 0x011E1E24u });
+        MockWorld world{};
+        world.inVehicle = true;
+        const vise_host_api_v1 host = MakeMockHost(world);
+        vc::Sandbox sb;
+        sb.Tick(&host, img.Addr(), {}, { paint }, 0.016f);
+        CHECK(world.paintSlot1 == 0x01C81D25u && world.paintSlot2 == 0u);
+    }
+    // On foot: the vehicle spawned last is painted; once it is gone there is nothing to paint.
+    {
+        catalog({ 0x01C81D25u, 0x021E1E24u });
+        MockWorld world{};
+        InstallFakeSpawner(img, world);
+        const vise_host_api_v1 host = MakeMockHost(world);
+        vc::Sandbox sb;
+        vc::SandboxToggles t{};
+        t.spawnInside = false;
+        sb.Tick(&host, img.Addr(), t, { paint }, 0.016f);
+        CHECK(sb.Snapshot().status == "Get in a vehicle first");
+        sb.Tick(&host, img.Addr(), t, { SpawnCmd() }, 0.11f);
+        sb.Tick(&host, img.Addr(), t, none, 0.11f);
+        sb.Tick(&host, img.Addr(), t, { paint }, 0.016f);
+        CHECK(world.paintSlot1 == 0x01C81D25u && world.paintedVeh.lo == world.vehHandle.lo);
+        world.vehExists = false;
+        world.paintSlot1 = 0u;
+        sb.Tick(&host, img.Addr(), t, { paint }, 0.016f);
+        CHECK(world.paintSlot1 == 0u && sb.Snapshot().status == "Get in a vehicle first");
+    }
+}
+
+void TestCurrencyPresets() {
+    CHECK(std::size(vc::kCashPresets) == 4);
+    CHECK(vc::kCashPresets[0] == 10'000 && vc::kCashPresets[1] == 100'000 && vc::kCashPresets[2] == 1'000'000 &&
+          vc::kCashPresets[3] == 10'000'000);
+
+    // Clamped addition: stops at the cap, never overflows, never takes money away.
+    constexpr int64_t kMax = vc::rage::mem::kMaxCash;
+    CHECK(vc::rage::mem::AddCashClamped(500, 10'000) == 10'500);
+    CHECK(vc::rage::mem::AddCashClamped(kMax - 1, 10'000) == kMax);
+    CHECK(vc::rage::mem::AddCashClamped(kMax + 5, 10'000) == kMax + 5);
+    CHECK(vc::rage::mem::AddCashClamped((std::numeric_limits<int64_t>::max)(), 10'000'000) ==
+          (std::numeric_limits<int64_t>::max)());
+    CHECK(vc::rage::mem::AddCashClamped(500, -100) == 500);
+
+    FakeImage img;
+    img.Jump(0x02EDE700u, &FakeLocalInventory);
+    img.Jump(0x03338D40u, &FakeItemDef);
+    img.Jump(0x02EB7360u, &FakeForEach);
+    img.Jump(0x02EB7310u, &FakeFindFirst);
+    MockWorld world{};
+    const vise_host_api_v1 host = MakeMockHost(world);
+    vc::Sandbox sb;
+    vc::SandboxCommand add = Cmd(vc::SandboxCmd::AddCash);
+
+    g_hasWallet = true;
+    g_walletItem[3] = 1'234;
+    add.a = 2;
+    sb.Tick(&host, img.Addr(), {}, { add }, 0.016f);
+    CHECK(g_walletItem[3] == 1'001'234);
+    CHECK(sb.Snapshot().status == "Cash: $1,234 -> $1,001,234");
+    CHECK(world.log.find("currency_stat_presets: $1,234 -> $1,001,234") != std::string::npos);
+
+    add.a = 99;  // not a preset
+    sb.Tick(&host, img.Addr(), {}, { add }, 0.016f);
+    CHECK(g_walletItem[3] == 1'001'234);
+
+    add.a = 0;
+    g_hasWallet = false;
+    sb.Tick(&host, img.Addr(), {}, { add }, 0.016f);
+    CHECK(g_walletItem[3] == 1'001'234 && sb.Snapshot().status == "Cash is not available right now");
+    sb.Tick(&host, 0u, {}, { add }, 0.016f);  // unknown build
+    CHECK(g_walletItem[3] == 1'001'234 && sb.Snapshot().status == "Cash is not available right now");
+}
+
+void TestVehicleFlight() {
+    const std::vector<vc::SandboxCommand> none;
+    constexpr float kHalfPi = vise::game::kPi * 0.5f;
+
+    // Presets: three, increasing; an out-of-range index is pulled back.
+    CHECK(std::size(vc::kFlightPresets) == 3);
+    CHECK(std::string_view(vc::kFlightPresets[0].name) == "Normal" &&
+          std::string_view(vc::kFlightPresets[1].name) == "Fast" &&
+          std::string_view(vc::kFlightPresets[2].name) == "Supersonic");
+    CHECK(vc::kFlightPresets[0].speed > 0.0f && vc::kFlightPresets[0].speed < vc::kFlightPresets[1].speed &&
+          vc::kFlightPresets[1].speed < vc::kFlightPresets[2].speed);
+    {
+        vc::SandboxToggles t{};
+        t.flightPreset = 99;
+        vc::ClampToggles(t);
+        CHECK(t.flightPreset == 2);
+        t.flightPreset = -1;
+        vc::ClampToggles(t);
+        CHECK(t.flightPreset == 0);
+    }
+
+    // One step: thrust follows the nose, rise follows the roof, no input hovers.
+    {
+        vc::NoclipInput in{};
+        vc::FlightState s = vc::FlightStep({ 0.2f, 0.7f, 1.0f }, in, 50.0f, 0.016f);
+        CHECK(Near(s.velocity.x, 0.0f) && Near(s.velocity.y, 0.0f) && Near(s.velocity.z, 0.0f));
+        CHECK(Near(s.rotRad.x, 0.2f) && Near(s.rotRad.y, 0.0f) && Near(s.rotRad.z, 1.0f));  // roll levels out
+        in.forward = 1.0f;
+        s = vc::FlightStep({ 0.0f, 0.0f, kHalfPi }, in, 50.0f, 0.016f);  // facing west
+        CHECK(Near(s.velocity.x, -50.0f, 0.01f) && Near(s.velocity.y, 0.0f, 0.01f));
+        s = vc::FlightStep({ 0.5f, 0.0f, 0.0f }, in, 50.0f, 0.016f);  // nose up climbs
+        CHECK(Near(s.velocity.z, 50.0f * std::sin(0.5f), 0.01f));
+        in = {};
+        in.up = 1.0f;
+        s = vc::FlightStep({}, in, 50.0f, 0.016f);
+        CHECK(s.velocity.z > 1.0f && Near(s.velocity.x, 0.0f) && Near(s.velocity.y, 0.0f));
+        s = vc::FlightStep({ 0.5f, 0.0f, 0.0f }, in, 50.0f, 0.016f);  // the roof leans back when the nose is up
+        CHECK(s.velocity.y < -0.1f && s.velocity.z > 1.0f);
+        in = {};
+        in.right = 1.0f;
+        CHECK(vc::FlightStep({}, in, 50.0f, 0.1f).rotRad.z < -0.01f);  // right turns clockwise
+        in = {};
+        in.pitch = 1.0f;
+        CHECK(vc::FlightStep({}, in, 50.0f, 0.1f).rotRad.x > 0.01f);
+        const float steep = vc::FlightStep({ 1.39f, 0.0f, 0.0f }, in, 50.0f, 10.0f).rotRad.x;
+        CHECK(steep > 1.0f && steep < kHalfPi);  // never loops over
+        in.forward = std::nanf("");
+        CHECK(vise::game::is_finite(vc::FlightStep({}, in, 50.0f, 0.1f).velocity));
+    }
+
+    // Wired up: gravity off and hovering while on, everything back when off.
+    {
+        MockWorld world{};
+        const vise_host_api_v1 host = MakeMockHost(world);
+        vc::Sandbox sb;
+        vc::SandboxToggles t{};
+        t.carFlight = true;
+        sb.Tick(&host, 0u, t, none, 0.016f);  // on foot: nothing happens
+        CHECK(world.vehGravity && world.setVelocityCalls == 0);
+        world.inVehicle = world.entering = true;  // still getting in
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        CHECK(world.vehGravity && world.setVelocityCalls == 0);
+        world.entering = false;
+        world.velocity = { 0.0f, 0.0f, -9.0f };
+        world.collision = false;
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        CHECK(!world.vehGravity && !world.vehEntityGravity && world.collision);
+        CHECK(world.setVelocityCalls == 1 && Near(world.lastSetVelocity.z, 0.0f));  // no fall drift
+        vc::NoclipInput in{};
+        in.forward = 1.0f;
+        sb.SetNoclipInput(in);
+        t.flightPreset = 2;
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        CHECK(Near(world.lastSetVelocity.y, vc::kFlightPresets[2].speed, 0.01f) && world.rotationSets >= 1);
+
+        t.noclip = true;  // free-fly owns the vehicle while it is on
+        const int moves = world.setVelocityCalls;
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        CHECK(world.vehGravity && world.vehEntityGravity && world.setVelocityCalls == moves);
+        t.noclip = false;
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        CHECK(!world.vehGravity);
+
+        t.carFlight = false;
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        CHECK(world.vehGravity && world.vehEntityGravity);
+
+        // Getting out restores gravity on the vehicle left behind.
+        t.carFlight = true;
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        CHECK(!world.vehGravity);
+        world.vehExists = true;
+        world.inVehicle = false;
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        CHECK(world.vehGravity && world.vehEntityGravity);
+
+        // Switching flight off while Anti-Gravity is on leaves gravity to Anti-Gravity.
+        world.inVehicle = true;
+        t.antiGravity = true;
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        t.carFlight = false;
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        CHECK(!world.vehGravity && !world.vehEntityGravity);
+    }
+
+    // After a plugin reload the previous instance may have left gravity off: the first tick puts it back.
+    {
+        MockWorld world{};
+        world.inVehicle = true;
+        world.vehGravity = world.vehEntityGravity = world.pedGravity = false;
+        const vise_host_api_v1 host = MakeMockHost(world);
+        vc::Sandbox sb;
+        sb.Tick(&host, 0u, {}, none, 0.016f);
+        CHECK(world.vehGravity && world.vehEntityGravity && world.pedGravity);
+    }
+}
+
+// Per-entity effects must not stay behind on a vehicle or character the player has left.
+void TestStateLeaks() {
+    const std::vector<vc::SandboxCommand> none;
+    {
+        MockWorld world{};
+        world.inVehicle = true;
+        const vise_host_api_v1 host = MakeMockHost(world);
+        vc::Sandbox sb;
+        vc::SandboxToggles t{};
+        t.vehPowerMult = 2.0f;
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        CHECK(Near(world.topSpeedPct, 100.0f));
+        world.otherVeh = world.vehHandle;
+        world.otherTopSpeedPct = 100.0f;
+        world.vehHandle = { 0x777ULL, 0x888ULL };  // another car
+        world.topSpeedPct = 0.0f;
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        CHECK(Near(world.otherTopSpeedPct, 0.0f) && Near(world.topSpeedPct, 100.0f));
+        t.vehPowerMult = 1.0f;
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        CHECK(Near(world.topSpeedPct, 0.0f));
+    }
+    {
+        MockWorld world{};
+        const vise_host_api_v1 host = MakeMockHost(world);
+        vc::Sandbox sb;
+        vc::SandboxToggles t{};
+        t.invincible = true;
+        t.noReload = true;
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        world.otherPed = world.pedHandle;
+        world.pedHandle = { 0x999ULL, 0xAAAULL };  // another character
+        world.otherInvincible = world.otherInfAmmo = true;
+        sb.Tick(&host, 0u, t, none, 0.016f);
+        CHECK(!world.otherInvincible && !world.otherInfAmmo);
+    }
+}
+
 void TestCatalogs() {
     // Weapons: the 88 granted by "Grant All", each named, no duplicates, sane ammo.
     CHECK(std::size(vc::kWeaponCatalog) == 88);
@@ -1512,6 +2184,17 @@ void TestFlyInput() {
         CHECK(Near(in.right, 0.0f) && Near(in.up, 0.0f));
         pad.leftTrigger = 255;
         CHECK(Near(vc::MapFlyInput(pad).up, -1.0f));
+
+        // Pitch (vehicle flight): Num 8 / Num 5 push the nose down / up, the right stick follows its direction.
+        vc::FlyHardware nose{};
+        nose.num5 = true;
+        CHECK(Near(vc::MapFlyInput(nose).pitch, 1.0f));
+        nose = {};
+        nose.num8 = true;
+        CHECK(Near(vc::MapFlyInput(nose).pitch, -1.0f));
+        nose = {};
+        nose.stickRY = 32767;
+        CHECK(Near(vc::MapFlyInput(nose).pitch, 1.0f));
     }
 }
 
@@ -1527,6 +2210,12 @@ int main() {
     TestInlineHookChaining();
     TestSandbox();
     TestSandboxAdditions();
+    TestSpawnPlacementAndSeat();
+    TestTeleportSurface();
+    TestPaint();
+    TestCurrencyPresets();
+    TestVehicleFlight();
+    TestStateLeaks();
     TestCatalogs();
     TestFlyInput();
     TestWaypointsPersistence();

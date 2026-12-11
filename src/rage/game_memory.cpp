@@ -30,6 +30,13 @@ constexpr uintptr_t kRvaWeaponTxSubmit = 0x02EE4C60u;
 constexpr uintptr_t kRvaWeaponInvalidTx = 0x0AB3CD80u;
 constexpr uintptr_t kRvaItemDatabaseBase = 0x0AB83EC0u;
 constexpr uintptr_t kRvaModItemCatalog = 0x0AB83EB8u;
+constexpr uintptr_t kRvaLocalPlayerInventory = 0x02EDE700u;
+constexpr uintptr_t kRvaItemDefLookup = 0x03338D40u;
+constexpr uintptr_t kRvaInventoryForEach = 0x02EB7360u;
+constexpr uintptr_t kRvaInventoryFindFirst = 0x02EB7310u;
+constexpr uint32_t kCurrencyCashHash = 0x7C407083u;   // CURRENCY_CASH
+constexpr uint32_t kWalletPathsetHash = 0x96F2DE61u;  // PATHSET_PLAYER_CURRENCY
+constexpr uintptr_t kInventoryItemQuantity = 0x18u;   // i64
 constexpr uint32_t kTraitPaint = 0x03u;
 constexpr uintptr_t kMaxUserAddress = 0x00007FFFFFFEFFFFull;
 
@@ -192,6 +199,51 @@ bool SehSubmitWeaponAcquire(uintptr_t base, const vise::NativeHandle* ped, Weapo
     }
 }
 
+struct alignas(16) InventoryFindCtx {
+    uintptr_t* outItem;
+    uint32_t keyFilter;
+    uint32_t nameHash;
+    uint8_t pad[0x40];
+    uintptr_t callback;
+    uint64_t padTail;
+};
+static_assert(offsetof(InventoryFindCtx, nameHash) == 0x0C && offsetof(InventoryFindCtx, callback) == 0x50 &&
+              sizeof(InventoryFindCtx) == 0x60);
+
+// Address of the wallet's cash item, 0 when the player has none (or the inventory is not up yet).
+uintptr_t SehFindWalletCash(uintptr_t base) noexcept {
+    uintptr_t item = 0u;
+    __try {
+        void* const inventory = reinterpret_cast<void* (*)()>(base + kRvaLocalPlayerInventory)();
+        const void* const pathset =
+            inventory ? reinterpret_cast<const void* (*)(uint32_t)>(base + kRvaItemDefLookup)(kWalletPathsetHash) : nullptr;
+        if (!pathset) {
+            return 0u;
+        }
+        InventoryFindCtx ctx{};
+        ctx.outItem = &item;
+        ctx.nameHash = kCurrencyCashHash;
+        ctx.callback = base + kRvaInventoryFindFirst;
+        reinterpret_cast<void (*)(void*, const void*, InventoryFindCtx*)>(base + kRvaInventoryForEach)(inventory, pathset,
+                                                                                                      &ctx);
+        return item;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0u;
+    }
+}
+
+bool SafeWriteI64(uintptr_t addr, int64_t value) noexcept {
+    if (!Readable(addr, sizeof(value))) {
+        return false;
+    }
+    __try {
+        std::memcpy(reinterpret_cast<void*>(addr), &value, sizeof(value));
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 bool GuidSane(const vise::NativeHandle& g) noexcept {
     // Half-built pool slots report all-ones lanes; DOES_ENTITY_EXIST would jump through them.
     const uint32_t lanes[] = { static_cast<uint32_t>(g.lo), static_cast<uint32_t>(g.lo >> 32u),
@@ -317,6 +369,28 @@ bool SubmitWeaponAcquire(uintptr_t imageBase, vise::NativeHandle ped, uint32_t w
     alignas(16) vise::NativeHandle pedCopy = ped;
     uint32_t tx = invalidTx;
     return SehSubmitWeaponAcquire(imageBase, &pedCopy, &req, &tx) && tx != invalidTx;
+}
+
+int64_t AddCashClamped(int64_t balance, int64_t delta) noexcept {
+    if (delta <= 0 || balance >= kMaxCash) {
+        return balance;
+    }
+    return balance > kMaxCash - delta ? kMaxCash : balance + delta;
+}
+
+bool AddWalletCash(uintptr_t imageBase, int64_t delta, int64_t& before, int64_t& after) noexcept {
+    before = after = 0;
+    if (imageBase == 0u || !IsCode(imageBase + kRvaLocalPlayerInventory) || !IsCode(imageBase + kRvaItemDefLookup) ||
+        !IsCode(imageBase + kRvaInventoryForEach) || !IsCode(imageBase + kRvaInventoryFindFirst)) {
+        return false;
+    }
+    const uintptr_t item = SehFindWalletCash(imageBase);
+    const uintptr_t quantity = item + kInventoryItemQuantity;
+    if (item == 0u || !SafeRead(quantity, before)) {
+        return false;
+    }
+    const int64_t target = AddCashClamped(before, delta);
+    return SafeWriteI64(quantity, target) && SafeRead(quantity, after) && after == target;
 }
 
 std::vector<PaintItem> EnumeratePaints(const vise_host_api_v1* host, uintptr_t imageBase) {
