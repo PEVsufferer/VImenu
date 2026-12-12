@@ -42,7 +42,7 @@ Download `VImenu-v<version>-win64.zip` from [Releases](https://github.com/PEVsuf
 2. Put `VImenu.asi` in the root folder, `plugins/` or `scripts/`.
 3. Start the game and press `F8`.
 
-### VISE / Vice Mods VI setup
+### VISE setup
 
 1. Install VISE.
 2. Put `VImenu.asi` in `plugins/`, or install it with your mod manager.
@@ -83,6 +83,16 @@ ctest --test-dir build -C Release --output-on-failure
 ```
 
 The plugin is `build/Release/VImenu.asi`; the release zip lands in `dist/`. Design notes are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## More DirectX 12 & .asi Tools by PEVsufferer
+
+| Tool | What it does |
+| --- | --- |
+| [ViceASI](https://github.com/PEVsufferer/ViceASI) | Small, auditable x64 `.asi` loader with a Setup & Plugin Manager. |
+| [ViceCam](https://github.com/PEVsufferer/ViceCam) | DirectX 12 freecam, teleport and benchmark-tour overlay for controller and keyboard/mouse. |
+| [ViceCrash](https://github.com/PEVsufferer/ViceCrash) | Crash catcher, D3D12 DRED GPU-fault analyzer and diagnostic viewer. |
+| [ViceMon](https://github.com/PEVsufferer/ViceMon) | In-process DirectX 12 performance overlay and FrameView-compatible CSV benchmarker. |
+| **[VImenu](https://github.com/PEVsufferer/VImenu)** (this repo) | Single-player, offline mod menu and trainer overlay for DirectX 12. |
 
 ## Credits & licenses
 
