@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <mutex>
 #include <utility>
 #include <vector>
@@ -31,6 +32,23 @@ constexpr ULONGLONG kRescanMs = 2000;
 std::atomic<bool> g_uiOpen{ false };
 std::atomic<bool> g_shutdown{ false };
 std::atomic<uint32_t> g_fakePacket{ 0 };
+// A key that closed the menu stays hidden from the game until it is released (Esc must not also pause the game).
+std::atomic<uint32_t> g_heldBack{ 0 };
+
+// Menu keys pressed since the last menu poll, recorded from WM_KEYDOWN: at a low frame rate a quick tap can
+// start and end between two polls, and polling alone would lose it.
+constexpr uint32_t kTapKeys[] = { VK_UP,      VK_DOWN,   VK_LEFT,   VK_RIGHT,  VK_NUMPAD4, VK_NUMPAD6, VK_RETURN,
+                                  VK_ESCAPE,  VK_BACK,   VK_NUMPAD0, VK_DELETE, 'Q',        'E' };
+std::atomic<uint32_t> g_taps{ 0 };
+
+int TapBit(uint32_t vk) {
+    for (int i = 0; i < static_cast<int>(std::size(kTapKeys)); ++i) {
+        if (kTapKeys[i] == vk) {
+            return i;
+        }
+    }
+    return -1;
+}
 
 // Menu toggle: keyboard key, and the pad chord (held modifier + pressed button).
 std::atomic<uint32_t> g_hkMenuVk{ VK_F8 };
@@ -74,6 +92,11 @@ bool Blocked() {
     return g_uiOpen.load(std::memory_order_relaxed) && t_passthrough == 0;
 }
 
+bool BlockedKey(int vk) {
+    return Blocked() ||
+           (t_passthrough == 0 && vk != 0 && static_cast<uint32_t>(vk) == g_heldBack.load(std::memory_order_relaxed));
+}
+
 // ---------------------------------------------------------------- raw input
 
 // Strips everything from a raw record except button/key releases, so the game sees no
@@ -109,20 +132,38 @@ void ReadRawMessage(HRAWINPUT handle) {
     }
 }
 
+// With the menu closed, only the held-back key's presses are dropped.
+void ConsumeHeldBack(RAWINPUT& ri) {
+    const uint32_t held = g_heldBack.load(std::memory_order_relaxed);
+    if (held != 0 && ri.header.dwType == RIM_TYPEKEYBOARD && ri.data.keyboard.VKey == held &&
+        (ri.data.keyboard.Flags & RI_KEY_BREAK) == 0) {
+        ri.data.keyboard.VKey = 0xFF;
+        ri.data.keyboard.MakeCode = 0;
+    }
+}
+
+void FilterRaw(RAWINPUT& ri) {
+    if (Blocked()) {
+        ConsumeRaw(ri);
+    } else if (t_passthrough == 0) {
+        ConsumeHeldBack(ri);
+    }
+}
+
 UINT WINAPI hkGetRawInputData(HRAWINPUT h, UINT cmd, LPVOID data, PUINT size, UINT headerSize) {
     const UINT r = g_oGetRawInputData(h, cmd, data, size, headerSize);
-    if (Blocked() && cmd == RID_INPUT && data && r != static_cast<UINT>(-1) && r >= sizeof(RAWINPUTHEADER)) {
-        ConsumeRaw(*static_cast<RAWINPUT*>(data));
+    if (cmd == RID_INPUT && data && r != static_cast<UINT>(-1) && r >= sizeof(RAWINPUTHEADER)) {
+        FilterRaw(*static_cast<RAWINPUT*>(data));
     }
     return r;
 }
 
 UINT WINAPI hkGetRawInputBuffer(PRAWINPUT data, PUINT size, UINT headerSize) {
     const UINT r = g_oGetRawInputBuffer(data, size, headerSize);
-    if (Blocked() && data && r != static_cast<UINT>(-1)) {
+    if (data && r != static_cast<UINT>(-1)) {
         PRAWINPUT p = data;
         for (UINT i = 0; i < r; ++i) {
-            ConsumeRaw(*p);
+            FilterRaw(*p);
             // NEXTRAWINPUTBLOCK, spelled out (its QWORD typedef is cut by WIN32_LEAN_AND_MEAN).
             const auto next = reinterpret_cast<ULONG_PTR>(p) + p->header.dwSize;
             p = reinterpret_cast<PRAWINPUT>((next + 7) & ~static_cast<ULONG_PTR>(7));
@@ -156,17 +197,22 @@ void EnsureRawMouse(HWND hwnd) {
 // ---------------------------------------------------------------- key polling / cursor
 
 SHORT WINAPI hkGetAsyncKeyState(int vk) {
-    return Blocked() ? 0 : g_oGetAsyncKeyState(vk);
+    return BlockedKey(vk) ? 0 : g_oGetAsyncKeyState(vk);
 }
 
 SHORT WINAPI hkGetKeyState(int vk) {
-    return Blocked() ? 0 : g_oGetKeyState(vk);
+    return BlockedKey(vk) ? 0 : g_oGetKeyState(vk);
 }
 
 BOOL WINAPI hkGetKeyboardState(PBYTE keys) {
     const BOOL ok = g_oGetKeyboardState(keys);
     if (ok && keys && Blocked()) {
         std::memset(keys, 0, 256);
+    } else if (ok && keys && t_passthrough == 0) {
+        const uint32_t held = g_heldBack.load(std::memory_order_relaxed);
+        if (held != 0 && held < 256) {
+            keys[held] = 0;
+        }
     }
     return ok;
 }
@@ -270,27 +316,6 @@ void EnsureXInputReader() {
     }
 }
 
-// Polls all XInput slots 0..3 unconditionally and returns the bitwise OR of connected buttons.
-uint16_t ReadAllPadButtons() {
-    EnsureXInputReader();
-    if (!g_xiRead) {
-        return 0;
-    }
-    t_ownPadRead = true;
-    uint16_t combined = 0;
-    for (DWORD slot = 0; slot < XUSER_MAX_COUNT; ++slot) {
-        XINPUT_STATE st{};
-        if (g_xiRead(slot, &st) == ERROR_SUCCESS) {
-            combined = static_cast<uint16_t>(combined | st.Gamepad.wButtons);
-            if (g_padSlot < 0) {
-                g_padSlot = static_cast<int>(slot);
-            }
-        }
-    }
-    t_ownPadRead = false;
-    return combined;
-}
-
 // Reads the first connected pad. Empty slots are probed at most every 2 s because
 // XInputGetState on a disconnected slot can stall for milliseconds.
 bool ReadPad(XINPUT_STATE& s, ULONGLONG now) {
@@ -317,6 +342,12 @@ bool ReadPad(XINPUT_STATE& s, ULONGLONG now) {
     }
     t_ownPadRead = false;
     return ok;
+}
+
+// The menu's pad: the first connected one. Empty slots are not probed every frame (see ReadPad).
+uint16_t ReadMenuPadButtons() {
+    XINPUT_STATE st{};
+    return ReadPad(st, GetTickCount64()) ? st.Gamepad.wButtons : 0;
 }
 
 // ---------------------------------------------------------------- window
@@ -347,9 +378,18 @@ LRESULT CALLBACK hkWndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         ToggleKeyActive(g_hkMenuVk.load(), static_cast<uint32_t>(w), RealKeyDown(VK_MENU))) {
         return 0;
     }
+    if (msg == WM_KEYDOWN && static_cast<uint32_t>(w) == g_heldBack.load(std::memory_order_relaxed)) {
+        return 0;  // the auto-repeat of the key that just closed the menu
+    }
     const bool ui = g_uiOpen.load(std::memory_order_relaxed);
     if (ui && IsUiInputMessage(msg)) {
         QueueUiMessage(h, msg, w, l);
+    }
+    if (ui && msg == WM_KEYDOWN && (l & (1 << 30)) == 0) {  // first press only; holding repeats in PollMenu
+        const int bit = TapBit(static_cast<uint32_t>(w));
+        if (bit >= 0) {
+            g_taps.fetch_or(1u << bit, std::memory_order_relaxed);
+        }
     }
     if (ui) {
         switch (msg) {
@@ -446,7 +486,11 @@ void SetHotkeys(const Config& cfg) {
 }
 
 void SetUiOpen(bool open) {
+    if (!open && g_uiOpen.load() && RealKeyDown(VK_ESCAPE)) {
+        g_heldBack.store(VK_ESCAPE);  // before the menu lets input through, so no repeat slips past
+    }
     if (g_uiOpen.exchange(open) != open) {
+        g_taps.store(0);
         g_fakePacket.fetch_add(1);
         if (open && g_oClipCursor) {
             g_oClipCursor(nullptr);
@@ -478,19 +522,32 @@ bool RealKeyDown(uint32_t vk) {
     return (fn(static_cast<int>(vk)) & 0x8000) != 0;
 }
 
+void ReleaseHeldBack() {
+    const uint32_t held = g_heldBack.load();
+    if (held != 0 && !RealKeyDown(held)) {
+        g_heldBack.store(0);
+    }
+}
+
 MenuInput PollMenu(float dt, bool textInputActive) {
     // Unconditional hardware polling: immune to ImGui focus, WndProc suppression, and hkGetAsyncKeyState.
+    // A key tapped between two polls counts as held for this one poll.
+    const uint32_t taps = g_taps.exchange(0);
+    auto down = [taps](uint32_t vk) {
+        const int bit = TapBit(vk);
+        return RealKeyDown(vk) || (bit >= 0 && ((taps >> bit) & 1u) != 0);
+    };
     MenuRawHardware hw{};
-    hw.keyUp = RealKeyDown(VK_UP);
-    hw.keyDown = RealKeyDown(VK_DOWN);
-    hw.keyLeft = RealKeyDown(VK_LEFT) || RealKeyDown(VK_NUMPAD4);
-    hw.keyRight = RealKeyDown(VK_RIGHT) || RealKeyDown(VK_NUMPAD6);
-    hw.keyEnter = RealKeyDown(VK_RETURN);
-    hw.keyBack = RealKeyDown(VK_BACK) || RealKeyDown(VK_NUMPAD0);
-    hw.keyDelete = RealKeyDown(VK_DELETE);
-    hw.keyTabPrev = RealKeyDown('Q');
-    hw.keyTabNext = RealKeyDown('E');
-    hw.padButtons = ReadAllPadButtons();
+    hw.keyUp = down(VK_UP);
+    hw.keyDown = down(VK_DOWN);
+    hw.keyLeft = down(VK_LEFT) || down(VK_NUMPAD4);
+    hw.keyRight = down(VK_RIGHT) || down(VK_NUMPAD6);
+    hw.keyEnter = down(VK_RETURN);
+    hw.keyBack = down(VK_ESCAPE) || down(VK_BACK) || down(VK_NUMPAD0);
+    hw.keyDelete = down(VK_DELETE);
+    hw.keyTabPrev = down('Q');
+    hw.keyTabNext = down('E');
+    hw.padButtons = ReadMenuPadButtons();
     hw.chordMod = g_padChordMod.load();
     hw.chordKey = g_padChordKey.load();
     return g_menuTracker.Update(hw, dt, textInputActive);

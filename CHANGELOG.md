@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Changed
+- **`Esc` is a Back key inside the menu** (with `Backspace` and `Numpad 0`): one page up, then close. While the menu is open the game never sees it, including the press that closes the menu; with the menu closed it opens the pause menu as before. `Esc` also cancels key capture.
+- Cash presets first go through the game's inventory transaction queue and check the balance the game's scripts read; the direct wallet write is only the fallback.
+- Spawn, seating, cash, teleport, paint and weapon removal each write one-line evidence logs (`VImenu ...`) to the host log.
+
 ### Added
 - **Car Flight** on the Vehicle page with Normal, Fast and Supersonic speeds: W / S or left stick thrust, A / D turn, Num 8 / Num 5 or right stick pitch, Space / RT up, Shift / LT down.
 - **Currency / ATM** page with four fixed amounts. The balance before and after is shown and logged.
@@ -14,6 +19,15 @@
 - Engine power, God Mode and ammo effects no longer stay on a vehicle or character you have left, and a second teleport releases the entity the first one froze.
 - Losing the graphics device or swap chain with the menu open no longer leaves game input blocked.
 - The "Disabled" controller combo now survives a reload, and `nan` in `VImenu.ini` is ignored.
+- Vehicles are aimed along the engine's forward vector and moved to the aimed spot once created, so they no longer appear behind the player.
+- Spawn Inside unlocks the vehicle and uses only the warp task (with `SET_PED_INTO_VEHICLE` once, late, as a last resort), which no longer cancels the warp. Two new vehicles of the same model nearby are no longer confused.
+- Quick key taps in the menu are no longer lost at low frame rates, and empty controller slots are no longer probed every frame.
+- Remove All Weapons removes every carry class, not only the held item.
+- The paint catalog is read over several ticks instead of stalling one.
+- A missed image lookup at startup is retried instead of turning off the spawner, weapons, cash and paint for the session.
+- A teleport started while walking up to a vehicle moves the player, not the vehicle.
+- **Weather** now switches at once (`SET_CURR_WEATHER_STATE`, no blend) as well as setting the persistent type. The new **Lock Weather** toggle freezes it and puts it back every 2 s if the game changes it.
+- **Time of Day** is sent with the time-skip event the game expects. **Freeze Clock** now also sets the clock back every second if the game moves it. Weather and clock changes, with what the game reads back, are logged to `vise.log`.
 
 ## v1.1.0
 

@@ -63,9 +63,9 @@ Download `VImenu-v<version>-win64.zip` from [Releases](https://github.com/PEVsuf
 | Adjust value | `Left` / `Right`, mouse wheel | D-Pad Left / Right |
 | Next / previous category | `E` / `Q`, or `Left` / `Right` / `Numpad 4` / `Numpad 6` on a toggle or action row | `RB` / `LB` |
 | Reset value / delete location | `Delete` | `X` |
-| Back, then close | `Backspace`, `Numpad 0`, right click | `B` |
+| Back, then close | `Esc`, `Backspace`, `Numpad 0`, right click | `B` |
 
-`Esc` always goes to the game. The menu key, noclip key and controller combo can be changed in **Settings & Bindings**.
+While the menu is open, `Esc` only goes back in the menu and never reaches the game; with the menu closed it opens the game's pause menu as usual. The menu key, noclip key and controller combo can be changed in **Settings & Bindings**.
 
 ## Troubleshooting
 

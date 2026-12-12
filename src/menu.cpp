@@ -305,19 +305,15 @@ RowDef KeyRow(const char* label, uint32_t vk, Capture which, const char* desc) {
     });
 }
 
-// Keys a binding may not use: Backspace / Esc cancel, Alt is the Alt+F4 guard, modifiers are ambiguous.
+// Keys a binding may not use: the Back keys cancel, Alt is the Alt+F4 guard, modifiers are ambiguous.
 bool CaptureForbidden(uint32_t vk) {
     return vk < 9 || vk == VK_ESCAPE || vk == VK_SHIFT || vk == VK_CONTROL || vk == VK_MENU || vk == VK_LMENU ||
            vk == VK_RMENU || IsBackVk(vk);
 }
 
 // Polls the hardware for the next fresh key press while a binding is being captured.
+// Cancelling is the caller's job: any Back key (Esc, Backspace, Numpad 0, B) cancels instead of going back.
 void PollCapture(Config& cfg) {
-    if (Input::RealKeyDown(VK_BACK) && !g_capHeld[VK_BACK]) {
-        g_capture = Capture::None;
-        Notice("Key capture cancelled");
-        return;
-    }
     for (uint32_t vk = 9; vk < 255; ++vk) {
         const bool down = Input::RealKeyDown(vk);
         const bool fresh = down && !g_capHeld[vk];
@@ -341,9 +337,9 @@ void BuildSettingsRows(std::vector<RowDef>& rows, Config& cfg) {
     };
     // Keybinds
     rows.push_back(KeyRow("Menu Toggle Key", cfg.controls.keyToggleMenu, Capture::Menu,
-                          "A, then press any key (Backspace cancels). Saved at once. Held Alt never triggers it."));
+                          "A, then press any key (Esc or Backspace cancels). Saved at once. Held Alt never triggers it."));
     rows.push_back(KeyRow("Noclip Toggle Key", cfg.controls.keyNoclip, Capture::Noclip,
-                          "A, then press any key (Backspace cancels). Toggles free-fly with the menu closed."));
+                          "A, then press any key (Esc or Backspace cancels). Toggles free-fly with the menu closed."));
     const int combo = PadComboIndex(cfg.controls);
     const int count = static_cast<int>(std::size(kPadCombos));
     RowDef pad = Value("Controller Combo", std::string("< ") + (combo >= 0 ? kPadCombos[combo].name : "Custom") + " >",
@@ -426,7 +422,7 @@ std::vector<RowDef> BuildRows(SandboxToggles& t, const SandboxSnapshot& snap) {
                 RowDef r;
                 r.label = kPageNames[i];
                 r.badge = Badge::Chevron;
-                r.desc = "Open this category. Backspace / B returns here.";
+                r.desc = "Open this category. Esc / Backspace / B returns here.";
                 r.act = [i](const RowInput& in) {
                     if (in.select || in.adjust > 0) {
                         g_page = i;
@@ -540,6 +536,8 @@ std::vector<RowDef> BuildRows(SandboxToggles& t, const SandboxSnapshot& snap) {
                                  });
             weather.numeric = true;  // Left/Right cycles the preset instead of switching tabs
             rows.push_back(std::move(weather));
+            rows.push_back(Toggle("Lock Weather", t.lockWeather,
+                                  "Holds the weather you picked: frozen, and put back whenever the game changes it."));
             const int minutes = std::clamp(snap.clockHour, 0, 23) * 60 + std::clamp(snap.clockMinute, 0, 59);
             char clock[24]{};
             std::snprintf(clock, sizeof(clock), "< %02d:%02d >", minutes / 60, minutes % 60);
@@ -561,7 +559,7 @@ std::vector<RowDef> BuildRows(SandboxToggles& t, const SandboxSnapshot& snap) {
             time.numeric = true;
             time.slider = static_cast<float>(minutes) / 1440.0f;
             rows.push_back(std::move(time));
-            rows.push_back(Toggle("Freeze Clock", t.freezeClock, "Stops the in-game clock at the current time."));
+            rows.push_back(Toggle("Freeze Clock", t.freezeClock, "Stops the in-game clock and sets it back whenever the game moves it."));
             rows.push_back(Multiplier("Time Scale", t.timeScale, kTimeScaleMin, kTimeScaleMax, 0.1f,
                                       "Game speed: 0.1x is slow motion. X resets to 1x.", 1.0f));
             rows.push_back(Multiplier("Traffic Density", t.trafficDensity, kDensityMin, kDensityMax, 0.1f,
@@ -896,8 +894,13 @@ void Render(bool* open, Config& config) {
     const ImGuiIO& io = ImGui::GetIO();
     MenuInput nav = Input::PollMenu(std::clamp(io.DeltaTime, 0.001f, 0.1f), io.WantTextInput);
     if (g_capture != Capture::None) {
+        if (nav.back) {
+            g_capture = Capture::None;
+            Notice("Key capture cancelled");
+        } else {
+            PollCapture(config);
+        }
         nav = {};  // the next key press belongs to the binding being captured
-        PollCapture(config);
     }
     if (nav.tab != 0 && g_page != kMain) {
         g_page = (g_page + nav.tab + kPageCount) % kPageCount;
@@ -1176,7 +1179,7 @@ void Render(bool* open, Config& config) {
                          WideToAscii(FriendlyPadName(config.controls.padToggleMenu));
         }
         const std::string legend =
-            "] Navigate | [ENTER] Select | [BACKSPACE / NUM 0] Back | [" + closeHint + "] Close";
+            "] Navigate | [ENTER] Select | [ESC / BACKSPACE] Back | [" + closeHint + "] Close";
         const float footFontSize = 16.0f * s;
         const float footPadX = 16.0f * s;
         const float footPadY = 8.0f * s;

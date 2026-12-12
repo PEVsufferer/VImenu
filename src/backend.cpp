@@ -37,14 +37,24 @@ public:
 
     void Start(rage::ScriptTickCallback onTick) override {
         // VISE exposes no image base, so the engine-routine features use the standalone locator.
-        imageBase_ = rage::FindImageBase();
+        imageBase_.store(rage::FindImageBase(), std::memory_order_release);
+        lastTry_.store(GetTickCount64(), std::memory_order_relaxed);
         g_viseOnTick.store(onTick, std::memory_order_release);
     }
 
+    // Called from the render and script threads. A failed lookup is retried every 2 s, so one early miss does
+    // not leave the spawner, weapons, cash and paint off for the whole session.
     rage::RuntimeStatus Status() const override {
+        uint64_t base = imageBase_.load(std::memory_order_acquire);
+        const ULONGLONG now = GetTickCount64();
+        if (base == 0u && now - lastTry_.load(std::memory_order_relaxed) >= 2000u) {
+            lastTry_.store(now, std::memory_order_relaxed);
+            base = rage::FindImageBase();
+            imageBase_.store(base, std::memory_order_release);
+        }
         rage::RuntimeStatus s{};
         s.state = rage::RuntimeStatus::State::Attached;
-        s.imageBase = imageBase_;
+        s.imageBase = base;
         s.statusText = "Attached through VISE";
         return s;
     }
@@ -52,7 +62,8 @@ public:
     void ShutdownForProcessExit() noexcept override { g_viseOnTick.store(nullptr, std::memory_order_release); }
 
 private:
-    uint64_t imageBase_ = 0u;
+    mutable std::atomic<uint64_t> imageBase_{ 0u };
+    mutable std::atomic<ULONGLONG> lastTry_{ 0u };
 };
 
 StandaloneBackend g_standalone;

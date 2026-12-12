@@ -6,7 +6,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdarg>
 #include <cstdio>
+#include <cstring>
 #include <initializer_list>
 #include <iterator>
 #include <optional>
@@ -27,16 +29,21 @@ constexpr float kSpawnTimeoutSec = 15.0f;
 constexpr float kSpawnPollSec = 0.1f;
 constexpr float kWaypointFallbackZ = 200.0f;
 
-// Verified upstream as PED::_REMOVE_PED_ALL_WEAPONS (h,b,b->); the vendored catalog lists the
-// same hash as PED::_REMOVE_PED_ACTIVE_ITEM.
-constexpr uint64_t kRemovePedAllWeapons = 0x85733301156C236FULL;
+// Named PED::_REMOVE_PED_ACTIVE_ITEM by the game build's own native map (upstream calls it
+// _REMOVE_PED_ALL_WEAPONS, (h,b,b->)): it may only drop the held item, so it runs after the per-category sweep.
+constexpr uint64_t kRemovePedActiveItem = 0x85733301156C236FULL;
 // MISC::CLEAR_AREA flag mask covering every entity class (see letilav0/VISE, MIT License).
 constexpr uint64_t kClearAreaAllFlagsMask = 0x00000007FF7FDD37ULL;
 constexpr int32_t kFlagWillFlyThroughWindscreen = 32;
 constexpr float kSuperJumpBoostSec = 0.2f;  // how long the upward velocity is held
 constexpr float kSuperJumpVelZ = 14.5f;      // m/s
 constexpr float kSeatTimeoutSec = 4.0f;      // give up seating the player after this long
-constexpr float kSeatRetrySec = 0.25f;
+constexpr float kSeatRetrySec = 1.0f;        // a warp task needs time to play out before it is sent again
+constexpr float kSeatLastResortSec = 3.0f;   // then SET_PED_INTO_VEHICLE, once
+constexpr float kCashWaitSec = 2.0f;         // how long a cash transaction may take to show in the balance
+constexpr float kCashPollSec = 0.25f;
+constexpr float kCashAfterWriteSec = 1.0f;   // second look after a direct write, to see whether it stuck
+constexpr uint32_t kPaintScanBudget = 256u;  // catalog entries read per tick (two natives each)
 constexpr float kSpawnAheadOnFoot = 5.0f;    // metres, centre to centre
 constexpr float kSpawnAheadInVehicle = 9.0f;
 constexpr float kSpawnGroundRange = 10.0f;   // ground further above / below the player is another level
@@ -124,10 +131,42 @@ std::string Money(int64_t v) {
     return "$" + s;
 }
 
-void Log(const vise_host_api_v1* host, const std::string& line) noexcept {
-    if (host->log) {
-        host->log(host->ctx, VISE_LOG_INFO, { line.data(), line.size() });
+std::string MoneyOr(bool ok, int64_t v) {
+    return ok ? Money(v) : std::string("n/a");
+}
+
+// One evidence line in the host log (vise.log), prefixed so it is easy to find.
+void LogF(const vise_host_api_v1* host, const char* fmt, ...) noexcept {
+    if (!host || !host->log) {
+        return;
     }
+    char buf[512] = "VImenu ";
+    const size_t prefix = std::strlen(buf);
+    va_list ap;
+    va_start(ap, fmt);
+    std::vsnprintf(buf + prefix, sizeof(buf) - prefix, fmt, ap);
+    va_end(ap);
+    host->log(host->ctx, VISE_LOG_INFO, { buf, std::strlen(buf) });
+}
+
+unsigned long long Id(vise::NativeHandle h) noexcept {
+    return static_cast<unsigned long long>(h.lo);
+}
+
+// The wallet balance as the game's scripts read it: the inventory, not the item in memory. nullopt when the
+// inventory or the item cannot be read.
+std::optional<int64_t> ReadCashNative(const vise_host_api_v1* host, vise::NativeHandle ped) noexcept {
+    if (!ped.valid()) {
+        return std::nullopt;
+    }
+    const vise::game::NativeInvoker inv(host);
+    const auto invId = inv.try_call<int32_t>(N::INVENTORY::_INVENTORY_GET_INVENTORY_ID_FROM_PED, ped);
+    if (!invId.has_value() || *invId == 0 || *invId == -1) {
+        return std::nullopt;
+    }
+    const auto qty = inv.try_call<uint64_t>(N::INVENTORY::_INVENTORY_GET_ITEM_QUANTITY_IN_PATHSET, *invId,
+                                            rage::mem::kCurrencyCashHash, rage::mem::kWalletPathsetHash);
+    return qty.has_value() ? std::optional<int64_t>(static_cast<int64_t>(*qty)) : std::nullopt;
 }
 
 float ClampOr(float v, float lo, float hi, float fallback) noexcept {
@@ -199,6 +238,8 @@ void Sandbox::Tick(const vise_host_api_v1* host,
     ped_ = ped.valid() ? ped.handle() : vise::NativeHandle{};
     const auto veh = player.current_vehicle(false);
     vehicle_ = (veh.valid() && veh.exists()) ? veh.handle() : vise::NativeHandle{};
+    seated_ = vehicle_.valid() && ped_.valid() &&
+              vise::game::NativeInvoker(host).call<bool>(N::PED::IS_PED_IN_ANY_VEHICLE, ped_, false);
 
     snap_.playerValid = ped_.valid();
     snap_.inVehicle = vehicle_.valid();
@@ -227,6 +268,7 @@ void Sandbox::Tick(const vise_host_api_v1* host,
         gravityReset_ = true;
     }
 
+    StepPaint(host, imageBase);  // before the commands, so a new request reads one budget this tick, not two
     for (const SandboxCommand& cmd : cmds) {
         Run(host, imageBase, cmd);
     }
@@ -234,7 +276,9 @@ void Sandbox::Tick(const vise_host_api_v1* host,
     StepSpawn(host, imageBase, dt);
     StepSeat(host, dt);
     StepTeleport(host, dt);
-    snap_.busy = spawn_.phase != PendingSpawn::Phase::None || seat_.active || teleport_.active;
+    StepCash(host, imageBase, dt);
+    snap_.busy = spawn_.phase != PendingSpawn::Phase::None || seat_.active || teleport_.active ||
+                 cash_.stage != PendingCash::Stage::None || paint_.active;
 }
 
 SandboxSnapshot Sandbox::Snapshot() const {
@@ -296,9 +340,7 @@ void Sandbox::ApplyToggles(const vise_host_api_v1* host, const SandboxToggles& t
         (void)weapons.set_infinite_ammo_clip(ped_, t.noReload);
     }
 
-    if (t.freezeClock != applied_.freezeClock) {
-        (void)World(host).pause_clock(t.freezeClock);
-    }
+    StepWeatherClock(host, t, dt);
 
     // Vehicle invincibility follows the player into whichever vehicle they drive.
     if (shieldedVehicle_.valid() && (!t.vehInvincible || !Same(shieldedVehicle_, vehicle_))) {
@@ -395,6 +437,93 @@ void Sandbox::ApplyToggles(const vise_host_api_v1* host, const SandboxToggles& t
     StepNoclip(host, t, dt);
     StepFlight(host, t, dt);
     applied_ = t;
+}
+
+// SET_WEATHER_TYPE first (the persistent target, locked when Lock Weather is on), then SET_CURR_WEATHER_STATE
+// for an immediate switch with no blend. Its freeze flag is what keeps the weather script from moving it on.
+void Sandbox::ApplyWeather(const vise_host_api_v1* host, int32_t idx, bool lock, const char* why) noexcept {
+    const World world(host);
+    const WeatherOption& w = kWeathers[idx];
+    const bool typeOk = world.set_weather_type(w.hash, true, true, false, 0.0f, lock, false);
+    const bool stateOk = world.set_curr_weather_state(w.hash, w.hash, 0.0f, lock);
+    const auto st = world.weather_state();
+    LogF(host, "weather: %s %s (0x%08X) lock=%d: SET_WEATHER_TYPE %s, SET_CURR_WEATHER_STATE %s; reads prev=0x%08X "
+         "next=0x%08X blend=%.2f",
+         why, w.name, w.hash, lock ? 1 : 0, typeOk ? "ok" : "refused", stateOk ? "ok" : "refused",
+         st ? st->prev_hash : 0u, st ? st->next_hash : 0u, st ? static_cast<double>(st->blend) : -1.0);
+}
+
+void Sandbox::StepWeatherClock(const vise_host_api_v1* host, const SandboxToggles& t, float dt) noexcept {
+    const World world(host);
+    constexpr int kLoggedReapplies = 5;  // then one line in 30, so a fight with the game cannot flood vise.log
+
+    if (t.lockWeather && !applied_.lockWeather) {
+        if (weatherIdx_ < 0) {  // nothing picked yet: hold the weather that is on now
+            if (const auto st = world.weather_state()) {
+                for (int32_t i = 0; i < static_cast<int32_t>(std::size(kWeathers)); ++i) {
+                    if (kWeathers[i].hash == st->next_hash) {
+                        weatherIdx_ = i;
+                    }
+                }
+            }
+        }
+        weatherReapplies_ = 0;
+        weatherCheckSec_ = 0.0f;
+        if (weatherIdx_ >= 0) {
+            ApplyWeather(host, weatherIdx_, true, "lock on:");
+        } else {
+            LogF(host, "weather: lock on, but the current weather is not one of the presets; pick one to hold it");
+        }
+    } else if (!t.lockWeather && applied_.lockWeather) {
+        const bool unfrozen = world.set_weather_frozen(false);
+        const bool cleared = world.clear_weather_persist();
+        LogF(host, "weather: lock off (unfreeze %s, clear persist %s)", unfrozen ? "ok" : "refused",
+             cleared ? "ok" : "refused");
+    } else if (t.lockWeather && weatherIdx_ >= 0 && (weatherCheckSec_ += dt) >= 2.0f) {
+        weatherCheckSec_ = 0.0f;
+        const uint32_t want = kWeathers[weatherIdx_].hash;
+        const auto st = world.weather_state();
+        if (!st || st->prev_hash != want || st->next_hash != want) {
+            ++weatherReapplies_;
+            if (weatherReapplies_ <= kLoggedReapplies || weatherReapplies_ % 30 == 0) {
+                LogF(host, "weather: the game moved it to prev=0x%08X next=0x%08X (re-apply #%d)",
+                     st ? st->prev_hash : 0u, st ? st->next_hash : 0u, weatherReapplies_);
+            }
+            const WeatherOption& w = kWeathers[weatherIdx_];
+            (void)world.set_weather_type(w.hash, true, true, false, 0.0f, true, false);
+            (void)world.set_curr_weather_state(w.hash, w.hash, 0.0f, true);
+        }
+    }
+
+    const int32_t nowMinute = std::clamp(world.clock_hours(), 0, 23) * 60 + std::clamp(world.clock_minutes(), 0, 59);
+    if (clockVerifyMinute_ >= 0) {
+        LogF(host, "clock: set to %02d:%02d, reads %02d:%02d (paused=%d)", clockVerifyMinute_ / 60,
+             clockVerifyMinute_ % 60, nowMinute / 60, nowMinute % 60, world.is_clock_paused() ? 1 : 0);
+        clockVerifyMinute_ = -1;
+    }
+    if (t.freezeClock && !applied_.freezeClock) {
+        frozenMinute_ = nowMinute;
+        clockReapplies_ = 0;
+        clockCheckSec_ = 0.0f;
+        const bool paused = world.pause_clock(true);
+        LogF(host, "clock: freeze at %02d:%02d (PAUSE_CLOCK %s, reads paused=%d)", nowMinute / 60, nowMinute % 60,
+             paused ? "ok" : "refused", world.is_clock_paused() ? 1 : 0);
+    } else if (!t.freezeClock && applied_.freezeClock) {
+        frozenMinute_ = -1;
+        const bool resumed = world.pause_clock(false);
+        LogF(host, "clock: unfrozen (PAUSE_CLOCK %s)", resumed ? "ok" : "refused");
+    } else if (t.freezeClock && frozenMinute_ >= 0 && (clockCheckSec_ += dt) >= 1.0f) {
+        clockCheckSec_ = 0.0f;
+        if (nowMinute != frozenMinute_) {
+            ++clockReapplies_;
+            if (clockReapplies_ <= kLoggedReapplies || clockReapplies_ % 30 == 0) {
+                LogF(host, "clock: moved to %02d:%02d while frozen, set back to %02d:%02d (re-apply #%d)",
+                     nowMinute / 60, nowMinute % 60, frozenMinute_ / 60, frozenMinute_ % 60, clockReapplies_);
+            }
+            (void)world.set_clock_time(frozenMinute_ / 60, frozenMinute_ % 60, 0, true);
+            (void)world.pause_clock(true);
+        }
+    }
 }
 
 // God Mode also locks every player meter the SDK exposes at max, each tick: health, armour, stamina,
@@ -507,9 +636,7 @@ void Sandbox::StepNoclip(const vise_host_api_v1* host, const SandboxToggles& t, 
 
 // vehicle_flight_override: while on, the vehicle the player sits in has no gravity and moves only as steered.
 void Sandbox::StepFlight(const vise_host_api_v1* host, const SandboxToggles& t, float dt) noexcept {
-    const bool seated = vehicle_.valid() && ped_.valid() &&
-                        vise::game::NativeInvoker(host).call<bool>(N::PED::IS_PED_IN_ANY_VEHICLE, ped_, false);
-    const vise::NativeHandle want = (t.carFlight && !t.noclip && seated) ? vehicle_ : vise::NativeHandle{};
+    const vise::NativeHandle want = (t.carFlight && !t.noclip && seated_) ? vehicle_ : vise::NativeHandle{};
     if (flightVeh_.valid() && !Same(flightVeh_, want)) {
         const Entity old(host, flightVeh_);
         if (old.exists() && !Same(antiGravVeh_, flightVeh_)) {  // Anti-Gravity still wants it off
@@ -575,14 +702,21 @@ void Sandbox::Run(const vise_host_api_v1* host, uintptr_t imageBase, const Sandb
             break;
         case SandboxCmd::SetWeather:
             if (cmd.a >= 0 && cmd.a < static_cast<int32_t>(std::size(kWeathers))) {
-                (void)World(host).set_weather_type(kWeathers[cmd.a].hash);
+                weatherIdx_ = cmd.a;
+                weatherReapplies_ = 0;
+                ApplyWeather(host, cmd.a, applied_.lockWeather, "set");
                 snap_.status = std::string("Weather: ") + kWeathers[cmd.a].name;
             }
             break;
         case SandboxCmd::SetClock: {
             const int32_t h = std::clamp(cmd.a, 0, 23);
             const int32_t m = std::clamp(cmd.b, 0, 59);
-            (void)World(host).set_clock_time(h, m, 0);
+            // skip_time_event = true, as the reference menu sends it: the game runs its time-skip update.
+            (void)World(host).set_clock_time(h, m, 0, true);
+            if (frozenMinute_ >= 0) {
+                frozenMinute_ = h * 60 + m;  // Freeze Clock now holds the new time
+            }
+            clockVerifyMinute_ = h * 60 + m;
             snap_.clockHour = h;
             snap_.clockMinute = m;
             snap_.status = Fmt("Time set to %02.0f:%02.0f", h, m);
@@ -688,39 +822,143 @@ void Sandbox::Nudge(const vise_host_api_v1* host, int32_t axis) noexcept {
     snap_.status = axis == 0 ? "Nudged forward" : "Nudged up";
 }
 
-// currency_stat_presets: cash is an inventory item in this engine (there is no cash stat to set).
+// currency_stat_presets: cash is an inventory item in this engine (there is no cash stat to set). The grant
+// goes through the inventory transaction queue first, the path the game itself uses, and is judged by the
+// balance the game's scripts read; only when that balance does not move is the wallet item written directly.
 void Sandbox::AddCash(const vise_host_api_v1* host, uintptr_t imageBase, int32_t preset) noexcept {
     if (preset < 0 || preset >= static_cast<int32_t>(std::size(kCashPresets))) {
         return;
     }
-    int64_t before = 0;
-    int64_t after = 0;
-    if (!rage::mem::AddWalletCash(imageBase, kCashPresets[preset], before, after)) {
-        snap_.status = "Cash is not available right now";
-        Log(host, "currency_stat_presets: wallet could not be read or written");
+    if (cash_.stage == PendingCash::Stage::WaitTransaction) {
+        snap_.status = "Cash: still checking the last amount";
         return;
     }
+    if (cash_.stage == PendingCash::Stage::AfterDirectWrite) {  // take the follow-up look now
+        cash_.elapsedSec = kCashAfterWriteSec;
+        cash_.pollSec = kCashPollSec;
+        StepCash(host, imageBase, 0.0f);
+    }
+    cash_ = {};
+    cash_.delta = kCashPresets[preset];
+    const auto native = ReadCashNative(host, ped_);
+    cash_.nativeOk = native.has_value();
+    cash_.nativeBefore = native.value_or(0);
+    cash_.rawOk = rage::mem::ReadWalletCash(imageBase, cash_.rawBefore);
+    LogF(host, "cash: +%s requested; wallet before: inventory native=%s, item in memory=%s", Money(cash_.delta).c_str(),
+         MoneyOr(cash_.nativeOk, cash_.nativeBefore).c_str(), MoneyOr(cash_.rawOk, cash_.rawBefore).c_str());
+
+    const bool submitted = rage::mem::SubmitWeaponAcquire(imageBase, ped_, rage::mem::kCurrencyCashHash,
+                                                          static_cast<uint32_t>(cash_.delta));
+    LogF(host, "cash: inventory acquire transaction (CURRENCY_CASH x %lld) %s", static_cast<long long>(cash_.delta),
+         submitted ? "accepted by the queue" : "refused or unavailable");
+    if (!submitted) {
+        DirectCashWrite(host, imageBase);
+        return;
+    }
+    cash_.stage = PendingCash::Stage::WaitTransaction;
+    snap_.status = "Cash: transaction sent, checking the balance...";
+}
+
+void Sandbox::StepCash(const vise_host_api_v1* host, uintptr_t imageBase, float dt) noexcept {
+    if (cash_.stage == PendingCash::Stage::None) {
+        return;
+    }
+    cash_.elapsedSec += dt;
+    cash_.pollSec += dt;
+    if (cash_.pollSec < kCashPollSec) {
+        return;
+    }
+    cash_.pollSec = 0.0f;
+    const auto native = ReadCashNative(host, ped_);
+    int64_t raw = 0;
+    const bool rawOk = rage::mem::ReadWalletCash(imageBase, raw);
+    const std::string nativeNow = MoneyOr(native.has_value(), native.value_or(0));
+    const std::string rawNow = MoneyOr(rawOk, raw);
+
+    if (cash_.stage == PendingCash::Stage::WaitTransaction) {
+        const bool nativeMoved = native.has_value() && cash_.nativeOk && *native != cash_.nativeBefore;
+        const bool rawMoved = rawOk && cash_.rawOk && raw != cash_.rawBefore;
+        if (nativeMoved || rawMoved) {
+            LogF(host, "cash: transaction credited after %.2f s: inventory native %s -> %s, item in memory %s -> %s",
+                 cash_.elapsedSec, MoneyOr(cash_.nativeOk, cash_.nativeBefore).c_str(), nativeNow.c_str(),
+                 MoneyOr(cash_.rawOk, cash_.rawBefore).c_str(), rawNow.c_str());
+            snap_.status = "Cash: " + (nativeMoved ? MoneyOr(true, cash_.nativeBefore) + " -> " + nativeNow
+                                                   : MoneyOr(true, cash_.rawBefore) + " -> " + rawNow);
+            cash_ = {};
+        } else if (cash_.elapsedSec >= kCashWaitSec) {
+            LogF(host,
+                 "cash: transaction did not change the balance in %.1f s (inventory native=%s, item in memory=%s); "
+                 "falling back to the direct wallet write",
+                 cash_.elapsedSec, nativeNow.c_str(), rawNow.c_str());
+            DirectCashWrite(host, imageBase);
+        }
+        return;
+    }
+    if (cash_.elapsedSec >= kCashAfterWriteSec) {
+        LogF(host, "cash: %.1f s after the direct write: inventory native=%s (before %s), item in memory=%s",
+             cash_.elapsedSec, nativeNow.c_str(), MoneyOr(cash_.nativeOk, cash_.nativeBefore).c_str(), rawNow.c_str());
+        cash_ = {};
+    }
+}
+
+// The old path: writes the wallet item in memory. The game may not notice; the logs around it tell.
+void Sandbox::DirectCashWrite(const vise_host_api_v1* host, uintptr_t imageBase) noexcept {
+    int64_t before = 0;
+    int64_t after = 0;
+    if (!rage::mem::AddWalletCash(imageBase, cash_.delta, before, after)) {
+        snap_.status = "Cash is not available right now";
+        LogF(host, "cash: direct wallet write failed: the wallet could not be read or written");
+        cash_ = {};
+        return;
+    }
+    const auto native = ReadCashNative(host, ped_);
     const std::string change = Money(before) + " -> " + Money(after);
     snap_.status = "Cash: " + change;
-    Log(host, "currency_stat_presets: " + change);
+    LogF(host, "cash: direct wallet write %s; inventory native right after=%s", change.c_str(),
+         MoneyOr(native.has_value(), native.value_or(0)).c_str());
+    cash_.stage = PendingCash::Stage::AfterDirectWrite;
+    cash_.elapsedSec = 0.0f;
+    cash_.pollSec = 0.0f;
 }
 
 // Puts the spawn point ahead of where the player is right now, on the ground when it is near their level.
+// "Ahead" comes from the engine's own forward vector; the heading is only a fallback, because its convention
+// on this build has not been proven in game (rotation and the forward vector have, through Car Flight).
 bool Sandbox::AimSpawn(const vise_host_api_v1* host) noexcept {
     const Entity anchor(host, vehicle_.valid() ? vehicle_ : ped_);
     const vise::Vec3 at = anchor.coords(true);
     const float heading = anchor.heading_rad();
-    if (!anchor.valid() || !vise::game::is_finite(at) || !std::isfinite(heading)) {
+    const vise::Vec3 fwd = anchor.forward();
+    const vise::Vec3 rot = anchor.rotation_rad();
+    if (!anchor.valid() || !vise::game::is_finite(at)) {
+        return false;
+    }
+    float fx = 0.0f;
+    float fy = 0.0f;
+    const float len = vise::game::is_finite(fwd) ? std::hypot(fwd.x, fwd.y) : 0.0f;
+    const bool fromForward = len > 0.1f;
+    if (fromForward) {
+        fx = fwd.x / len;
+        fy = fwd.y / len;
+    } else if (std::isfinite(heading)) {
+        fx = -std::sin(heading);
+        fy = std::cos(heading);
+    } else {
         return false;
     }
     const float ahead = vehicle_.valid() ? kSpawnAheadInVehicle : kSpawnAheadOnFoot;
-    spawn_.pos = { at.x - std::sin(heading) * ahead, at.y + std::cos(heading) * ahead, at.z };
-    spawn_.headingRad = heading;
+    spawn_.pos = { at.x + fx * ahead, at.y + fy * ahead, at.z };
+    spawn_.headingRad = std::atan2(-fx, fy);  // the SDK convention: forward = (-sin h, cos h)
     const auto surface = FindSurface(host, spawn_.pos.x, spawn_.pos.y, { at.z + 3.0f });
     if (surface && std::fabs(surface->z - at.z) < kSpawnGroundRange) {
         spawn_.pos.z = surface->z;
     }
     spawn_.pos.z += 0.5f;
+    LogF(host,
+         "spawn: aim from %s at (%.2f, %.2f, %.2f): GET_ENTITY_HEADING=%.3f rot.z=%.3f forward=(%.3f, %.3f, %.3f) "
+         "-> aimed (%.2f, %.2f, %.2f) heading=%.3f [%s]",
+         vehicle_.valid() ? "vehicle" : "ped", at.x, at.y, at.z, heading, rot.z, fwd.x, fwd.y, fwd.z, spawn_.pos.x,
+         spawn_.pos.y, spawn_.pos.z, spawn_.headingRad, fromForward ? "forward vector" : "heading fallback");
     return true;
 }
 
@@ -755,6 +993,7 @@ void Sandbox::StepSpawn(const vise_host_api_v1* host, uintptr_t imageBase, float
     const World world(host);
     auto finish = [&](std::string status) {
         (void)world.release_model(spawn_.model);
+        LogF(host, "spawn: %s", status.c_str());
         snap_.status = std::move(status);
         spawn_ = {};
     };
@@ -790,6 +1029,7 @@ void Sandbox::StepSpawn(const vise_host_api_v1* host, uintptr_t imageBase, float
             return;
         }
         spawn_.phase = PendingSpawn::Phase::WaitPool;
+        LogF(host, "spawn: create request for %s accepted by the engine", spawn_.name.c_str());
         snap_.status = "Spawning " + spawn_.name + "...";
         return;
     }
@@ -803,8 +1043,24 @@ void Sandbox::StepSpawn(const vise_host_api_v1* host, uintptr_t imageBase, float
     if (match == 0) {
         return;
     }
+    if (match > 1) {  // two new vehicles of this model nearby: seating or deleting the wrong one is worse
+        finish("Spawned " + spawn_.name + ", but another new one is nearby: not seated");
+        return;
+    }
     const vise::game::NativeInvoker inv(host);
     (void)inv.invoke_void(N::ENTITY::SET_ENTITY_AS_MISSION_ENTITY, found, true, true);
+
+    // The engine may place the vehicle elsewhere than asked: log where it went, then put it where it was aimed.
+    const Entity car(host, found);
+    const vise::Vec3 got = car.coords(true);
+    LogF(host, "spawn: vehicle %llx created at (%.2f, %.2f, %.2f) heading=%.3f; aimed (%.2f, %.2f, %.2f), off by %.2f m",
+         Id(found), got.x, got.y, got.z, car.heading_rad(), spawn_.pos.x, spawn_.pos.y, spawn_.pos.z,
+         std::hypot(got.x - spawn_.pos.x, got.y - spawn_.pos.y, got.z - spawn_.pos.z));
+    (void)car.set_coords_and_heading(spawn_.pos, spawn_.headingRad, false, false, 0.0f);
+    (void)Vehicle(host, found).set_on_ground_properly();
+    const vise::Vec3 fixedAt = car.coords(true);
+    LogF(host, "spawn: vehicle moved to (%.2f, %.2f, %.2f) heading=%.3f rot.z=%.3f", fixedAt.x, fixedAt.y, fixedAt.z,
+         car.heading_rad(), car.rotation_rad().z);
     const vise::NativeHandle previous = (applied_.despawnPrevious && lastSpawned_.valid() && !Same(lastSpawned_, found))
                                             ? lastSpawned_
                                             : vise::NativeHandle{};
@@ -820,13 +1076,22 @@ void Sandbox::StepSpawn(const vise_host_api_v1* host, uintptr_t imageBase, float
 void Sandbox::RemoveAllWeapons(const vise_host_api_v1* host) noexcept {
     const vise::game::NativeInvoker inv(host);
     const Weapon weapons(host);
-    (void)inv.invoke_void(kRemovePedAllWeapons, ped_, true, false);
+    // Every carry class (1..3), as upstream's loadout reset does; then the held item and any catalog leftover.
+    int categoryCalls = 0;
+    for (int32_t carryClass = 1; carryClass <= 3; ++carryClass) {
+        categoryCalls += inv.invoke_void(N::WEAPON::_REMOVE_ALL_PED_WEAPONS_OF_CATEGORY, ped_, carryClass) ? 1 : 0;
+    }
+    (void)inv.invoke_void(kRemovePedActiveItem, ped_, true, false);
+    int leftovers = 0;
     for (const WeaponEntry& w : kWeaponCatalog) {
         if (weapons.ped_has(ped_, w.key)) {
+            ++leftovers;
             (void)inv.invoke_void(kRemoveWeaponOfType, ped_, w.key, true);
         }
     }
     (void)weapons.equip(ped_, kUnarmedHash, true);
+    LogF(host, "weapons: removed by carry class (%d of 3 calls accepted); catalog weapons still held after that: %d",
+         categoryCalls, leftovers);
 }
 
 void Sandbox::SeatPlayerIn(const vise_host_api_v1* host, vise::NativeHandle vehicle,
@@ -835,10 +1100,21 @@ void Sandbox::SeatPlayerIn(const vise_host_api_v1* host, vise::NativeHandle vehi
         return;
     }
     EndSeat(host);  // a spawn that was still being seated gives way to this one
-    // The new vehicle is not always ready the first frame: StepSeat keeps trying until the game agrees.
-    seat_ = { true, vehicle, previous, 0.0f, 0.0f };
-    (void)Vehicle(host, vehicle).warp_ped_into(ped_, -1);
-    (void)vise::game::NativeInvoker(host).invoke_void(N::PED::SET_PED_INTO_VEHICLE, ped_, vehicle, -1);
+    const vise::game::NativeInvoker inv(host);
+    // A new vehicle can start locked or needing keys; the warp does not get past either.
+    (void)inv.invoke_void(N::VEHICLE::SET_VEHICLE_DOORS_LOCKED, vehicle, int32_t{ 1 });
+    (void)inv.invoke_void(N::VEHICLE::_SET_VEHICLE_NEEDS_KEYS, vehicle, false);
+    (void)inv.invoke_void(N::VEHICLE::_SET_VEHICLE_NEVER_UNLOCKS, vehicle, false);
+    (void)inv.invoke_void(N::VEHICLE::SET_VEHICLE_ENGINE_ON, vehicle, true, true, false);
+    // Only the warp task: SET_PED_INTO_VEHICLE sent next to it can clear the ped's tasks, the warp included.
+    seat_ = {};
+    seat_.active = true;
+    seat_.vehicle = vehicle;
+    seat_.previous = previous;
+    seat_.attempts = 1;
+    const bool sent = Vehicle(host, vehicle).warp_ped_into(ped_, -1);
+    LogF(host, "seat: attempt 1 into vehicle %llx: unlocked, engine on, warp task to the driver seat %s", Id(vehicle),
+         sent ? "sent" : "refused by the host");
 }
 
 // Stops seating and deletes the replaced vehicle, unless the player is still in it.
@@ -866,23 +1142,38 @@ void Sandbox::StepSeat(const vise_host_api_v1* host, float dt) noexcept {
     seat_.elapsedSec += dt;
     seat_.retrySec += dt;
     if (!Entity(host, seat_.vehicle).exists()) {
+        LogF(host, "seat: vehicle %llx is gone after %.1f s", Id(seat_.vehicle), seat_.elapsedSec);
         EndSeat(host);
         return;
     }
-    // vehicle_ also names a vehicle the player is only getting into, so ask whether they are inside.
+    // vehicle_ also names a vehicle the player is only getting into, so it must agree with seated_.
     const vise::game::NativeInvoker inv(host);
-    if (ped_.valid() && inv.call<bool>(N::PED::IS_PED_IN_VEHICLE, ped_, seat_.vehicle, false)) {
+    if (seated_ && Same(vehicle_, seat_.vehicle)) {
+        LogF(host, "seat: player inside vehicle %llx after %.2f s and %d attempt(s) (IS_PED_IN_VEHICLE=%d)",
+             Id(seat_.vehicle), seat_.elapsedSec, seat_.attempts,
+             inv.call<bool>(N::PED::IS_PED_IN_VEHICLE, ped_, seat_.vehicle, false) ? 1 : 0);
         EndSeat(host);
         return;
     }
     if (seat_.elapsedSec > kSeatTimeoutSec || !ped_.valid()) {
+        LogF(host, "seat: gave up after %.1f s and %d attempt(s); player vehicle=%llx seated=%d", seat_.elapsedSec,
+             seat_.attempts, Id(vehicle_), seated_ ? 1 : 0);
         snap_.status = "Spawned, but could not seat the player";
         EndSeat(host);
         return;
     }
-    if (seat_.retrySec >= kSeatRetrySec) {
+    if (!seat_.lastResortSent && seat_.elapsedSec >= kSeatLastResortSec) {
+        seat_.lastResortSent = true;
         seat_.retrySec = 0.0f;
-        (void)inv.invoke_void(N::PED::SET_PED_INTO_VEHICLE, ped_, seat_.vehicle, -1);
+        ++seat_.attempts;
+        const bool sent = inv.invoke_void(N::PED::SET_PED_INTO_VEHICLE, ped_, seat_.vehicle, int32_t{ -1 });
+        LogF(host, "seat: attempt %d: last resort SET_PED_INTO_VEHICLE %s", seat_.attempts, sent ? "sent" : "refused");
+    } else if (seat_.retrySec >= kSeatRetrySec) {
+        seat_.retrySec = 0.0f;
+        ++seat_.attempts;
+        const bool sent = Vehicle(host, seat_.vehicle).warp_ped_into(ped_, -1);
+        LogF(host, "seat: attempt %d: warp task %s (player vehicle=%llx seated=%d)", seat_.attempts,
+             sent ? "sent" : "refused", Id(vehicle_), seated_ ? 1 : 0);
     }
 }
 
@@ -890,21 +1181,54 @@ void Sandbox::Paint(const vise_host_api_v1* host, uintptr_t imageBase, vise::Nat
     if (preset < 0 || preset >= static_cast<int32_t>(std::size(kPaintPresets))) {
         return;
     }
-    if (paintCache_.empty()) {
-        paintCache_ = rage::mem::EnumeratePaints(host, imageBase);
+    if (rage::mem::StepPaintScan(host, imageBase, paintScan_, kPaintScanBudget)) {
+        paint_ = {};
+        ApplyPaint(host, veh, preset);
+        return;
     }
+    if (!paintScan_.started) {
+        snap_.status = "Paint catalog unavailable in this game build";
+        LogF(host, "paint: the paint catalog cannot be read");
+        return;
+    }
+    paint_ = { true, veh, preset };  // the rest of the catalog is read over the next ticks
+    snap_.status = "Reading the paint catalog...";
+    LogF(host, "paint: reading the paint catalog (%u of %u entries so far)", paintScan_.next, paintScan_.count);
+}
+
+void Sandbox::StepPaint(const vise_host_api_v1* host, uintptr_t imageBase) noexcept {
+    if (!paint_.active) {
+        return;
+    }
+    if (!Entity(host, paint_.vehicle).exists()) {
+        paint_ = {};
+        snap_.status = "Paint cancelled: the vehicle is gone";
+        LogF(host, "paint: cancelled, the vehicle is gone");
+        return;
+    }
+    if (!rage::mem::StepPaintScan(host, imageBase, paintScan_, kPaintScanBudget)) {
+        return;
+    }
+    const PendingPaint p = paint_;
+    paint_ = {};
+    ApplyPaint(host, p.vehicle, p.preset);
+}
+
+void Sandbox::ApplyPaint(const vise_host_api_v1* host, vise::NativeHandle veh, int32_t preset) noexcept {
     const PaintPreset& p = kPaintPresets[preset];
     const uint32_t primary =
-        rage::mem::ClosestPaint(paintCache_, p.primary[0], p.primary[1], p.primary[2], rage::mem::kSlotPaint1);
+        rage::mem::ClosestPaint(paintScan_.items, p.primary[0], p.primary[1], p.primary[2], rage::mem::kSlotPaint1);
     // A secondary colour from any other slot would replace the primary just applied.
-    const bool hasSecondary = std::any_of(paintCache_.begin(), paintCache_.end(), [](const rage::mem::PaintItem& i) {
+    const bool hasSecondary = std::any_of(paintScan_.items.begin(), paintScan_.items.end(), [](const rage::mem::PaintItem& i) {
         return i.slotHash == rage::mem::kSlotPaint2;
     });
-    const uint32_t secondary = hasSecondary ? rage::mem::ClosestPaint(paintCache_, p.secondary[0], p.secondary[1],
+    const uint32_t secondary = hasSecondary ? rage::mem::ClosestPaint(paintScan_.items, p.secondary[0], p.secondary[1],
                                                                       p.secondary[2], rage::mem::kSlotPaint2)
                                             : 0u;
     if (primary == 0u && secondary == 0u) {
         snap_.status = "Paint catalog unavailable in this game build";
+        LogF(host, "paint: no paint items in the catalog (%zu read)", paintScan_.items.size());
+        paintScan_ = {};  // read it again next time
         return;
     }
     const Vehicle v(host, veh);
@@ -925,6 +1249,11 @@ void Sandbox::Paint(const vise_host_api_v1* host, uintptr_t imageBase, vise::Nat
     apply(primary, rage::mem::kSlotPaint1);
     apply(secondary, rage::mem::kSlotPaint2);
     snap_.status = std::string(confirmed ? "Paint: " : "Paint sent, not confirmed by the game: ") + p.name;
+    LogF(host,
+         "paint: %s on vehicle %llx (catalog %zu items): primary item %08X -> slot now %08X, secondary item %08X -> "
+         "slot now %08X, confirmed=%d",
+         p.name, Id(veh), paintScan_.items.size(), primary, v.current_mod_in_slot(rage::mem::kSlotPaint1), secondary,
+         v.current_mod_in_slot(rage::mem::kSlotPaint2), confirmed ? 1 : 0);
 }
 
 void Sandbox::BeginTeleport(const vise_host_api_v1* host, vise::Vec3 pos, float headingRad, bool snapGround) noexcept {
@@ -939,7 +1268,7 @@ void Sandbox::BeginTeleport(const vise_host_api_v1* host, vise::Vec3 pos, float 
     if (teleport_.active && teleport_.loadScene) {
         (void)streaming.load_scene_stop();
     }
-    const bool useVeh = vehicle_.valid();
+    const bool useVeh = seated_;  // a vehicle the player is only getting into stays behind
     const vise::NativeHandle held = teleport_.active ? teleport_.target : vise::NativeHandle{};
     if (held.valid() && !Same(held, useVeh ? vehicle_ : ped_) && !Same(held, noclipTarget_) &&
         Entity(host, held).exists()) {
@@ -958,6 +1287,9 @@ void Sandbox::BeginTeleport(const vise_host_api_v1* host, vise::Vec3 pos, float 
     (void)streaming.request_collision_at_coord(pos);
     (void)streaming.set_focus_pos_and_vel(pos, {});
     const float dist = std::hypot(pos.x - cur.x, pos.y - cur.y, pos.z - cur.z);
+    LogF(host, "teleport: %s %llx from (%.1f, %.1f, %.1f) to (%.1f, %.1f, %.1f) heading=%.3f, %.0f m, ground probe=%d",
+         useVeh ? "vehicle" : "player", Id(teleport_.target), cur.x, cur.y, cur.z, pos.x, pos.y, pos.z, headingRad, dist,
+         snapGround ? 1 : 0);
     if (dist > 80.0f || snapGround) {
         (void)target.freeze_entity_position(true);
         if (streaming.is_load_scene_active()) {
@@ -985,6 +1317,7 @@ void Sandbox::StepTeleport(const vise_host_api_v1* host, float dt) noexcept {
         (void)streaming.clear_focus();
         teleport_ = {};
         snap_.status = "Teleport cancelled";
+        LogF(host, "teleport: cancelled, the target is gone");
         return;
     }
     vise::game::Streaming streaming(host);
@@ -1001,6 +1334,11 @@ void Sandbox::StepTeleport(const vise_host_api_v1* host, float dt) noexcept {
     // Probing from the sky down always lands in the open, never inside a building or below the terrain.
     const auto surface = FindSurface(host, teleport_.pos.x, teleport_.pos.y,
                                      { 1000.0f, 500.0f, teleport_.pos.z + 50.0f, teleport_.pos.z + 2.0f });
+    if (surface && !teleport_.probeLogged) {
+        teleport_.probeLogged = true;
+        LogF(host, "teleport: surface at z=%.2f (ground=%d water=%d) after %.1f s, scene loaded=%d", surface->z,
+             surface->ground ? 1 : 0, surface->water ? 1 : 0, teleport_.elapsedSec, loaded ? 1 : 0);
+    }
     if (surface && (surface->ground || waited)) {
         const float clearance = teleport_.isVehicle && !surface->water ? 0.5f : 1.0f;
         FinishTeleport(host, surface->z + clearance, surface->water, true);
@@ -1023,6 +1361,9 @@ void Sandbox::FinishTeleport(const vise_host_api_v1* host, float z, bool onWater
         (void)streaming.load_scene_stop();
     }
     (void)streaming.clear_focus();
+    const vise::Vec3 landed = target.coords(true);
+    LogF(host, "teleport: placed at z=%.2f (water=%d, ground found=%d) after %.1f s; now at (%.2f, %.2f, %.2f)", z,
+         onWater ? 1 : 0, grounded ? 1 : 0, teleport_.elapsedSec, landed.x, landed.y, landed.z);
     snap_.status = Fmt(grounded ? "Teleported to (%.1f, %.1f, %.1f)" : "Teleported to (%.1f, %.1f, %.1f), no ground found",
                        teleport_.pos.x, teleport_.pos.y, z);
     snap_.pos[0] = teleport_.pos.x;

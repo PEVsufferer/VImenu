@@ -26,7 +26,8 @@ struct SandboxToggles {
     float vehPowerMult = 1.0f;  // 1 - 10
     bool infiniteAmmo = false;
     bool noReload = false;
-    bool freezeClock = false;
+    bool freezeClock = false;     // holds the clock: paused, and set back every second if the game moves it
+    bool lockWeather = false;     // holds the picked weather: frozen, and re-applied when the game changes it
     bool noRagdoll = false;       // no ragdoll + seatbelt (never flies through the windscreen)
     bool noclip = false;
     bool spawnInside = true;      // seat the player in a vehicle they spawn
@@ -201,6 +202,27 @@ private:
         vise::NativeHandle previous{};  // vehicle to delete once the player is safely out of it
         float elapsedSec = 0.0f;
         float retrySec = 0.0f;
+        int attempts = 0;
+        bool lastResortSent = false;  // SET_PED_INTO_VEHICLE, sent once late: it can cancel the warp task
+    };
+
+    // currency_stat_presets: an inventory transaction grant, checked against the balance before falling back.
+    struct PendingCash {
+        enum class Stage : uint8_t { None, WaitTransaction, AfterDirectWrite } stage = Stage::None;
+        int64_t delta = 0;
+        bool nativeOk = false;
+        int64_t nativeBefore = 0;
+        bool rawOk = false;
+        int64_t rawBefore = 0;
+        float elapsedSec = 0.0f;
+        float pollSec = 0.0f;
+    };
+
+    // A paint request waiting for the paint catalog to be read.
+    struct PendingPaint {
+        bool active = false;
+        vise::NativeHandle vehicle{};
+        int32_t preset = 0;
     };
 
     struct PendingTeleport {
@@ -208,6 +230,7 @@ private:
         bool isVehicle = false;
         bool snapGround = false;
         bool loadScene = false;
+        bool probeLogged = false;
         vise::NativeHandle target{};
         vise::Vec3 pos{};
         float headingRad = 0.0f;
@@ -224,7 +247,11 @@ private:
     void DeleteVehicle(const vise_host_api_v1* host, vise::NativeHandle veh) noexcept;
     void RemoveAllWeapons(const vise_host_api_v1* host) noexcept;
     void Paint(const vise_host_api_v1* host, uintptr_t imageBase, vise::NativeHandle veh, int32_t preset) noexcept;
+    void StepPaint(const vise_host_api_v1* host, uintptr_t imageBase) noexcept;
+    void ApplyPaint(const vise_host_api_v1* host, vise::NativeHandle veh, int32_t preset) noexcept;
     void AddCash(const vise_host_api_v1* host, uintptr_t imageBase, int32_t preset) noexcept;
+    void StepCash(const vise_host_api_v1* host, uintptr_t imageBase, float dt) noexcept;
+    void DirectCashWrite(const vise_host_api_v1* host, uintptr_t imageBase) noexcept;
     void BeginTeleport(const vise_host_api_v1* host, vise::Vec3 pos, float headingRad, bool snapGround) noexcept;
     void StepTeleport(const vise_host_api_v1* host, float dt) noexcept;
     void FinishTeleport(const vise_host_api_v1* host, float z, bool onWater, bool grounded) noexcept;
@@ -233,11 +260,14 @@ private:
     void StepNoclip(const vise_host_api_v1* host, const SandboxToggles& t, float dt) noexcept;
     void StepFlight(const vise_host_api_v1* host, const SandboxToggles& t, float dt) noexcept;
     void ClearArea(const vise_host_api_v1* host) noexcept;
+    void ApplyWeather(const vise_host_api_v1* host, int32_t idx, bool lock, const char* why) noexcept;
+    void StepWeatherClock(const vise_host_api_v1* host, const SandboxToggles& t, float dt) noexcept;
     void Nudge(const vise_host_api_v1* host, int32_t axis) noexcept;
 
     SandboxToggles applied_{};
     vise::NativeHandle ped_{};
-    vise::NativeHandle vehicle_{};
+    vise::NativeHandle vehicle_{};  // also a vehicle the player is only getting into
+    bool seated_ = false;           // the player is really inside vehicle_
     vise::NativeHandle poweredVehicle_{};
     float poweredMult_ = 1.0f;
     vise::NativeHandle shieldedVehicle_{};
@@ -257,11 +287,22 @@ private:
     float jumpBoostSec_ = 0.0f;
     bool prevJumping_ = false;
     vise::NativeHandle movePed_{};     // ped currently holding the move-rate override
+    // The game's own weather and clock scripts overwrite a one-shot change, so Lock Weather and Freeze Clock
+    // re-apply the picked value from the script tick.
+    int32_t weatherIdx_ = -1;          // index into kWeathers the player picked last
+    float weatherCheckSec_ = 0.0f;
+    int weatherReapplies_ = 0;
+    int32_t frozenMinute_ = -1;        // minute of the day Freeze Clock holds
+    float clockCheckSec_ = 0.0f;
+    int clockReapplies_ = 0;
+    int32_t clockVerifyMinute_ = -1;   // a SetClock whose read-back is logged on the next tick
 
     PendingSpawn spawn_{};
     PendingTeleport teleport_{};
     PendingSeat seat_{};
-    std::vector<rage::mem::PaintItem> paintCache_;
+    PendingCash cash_{};
+    PendingPaint paint_{};
+    rage::mem::PaintScan paintScan_{};
 
     SandboxSnapshot snap_{};
 };

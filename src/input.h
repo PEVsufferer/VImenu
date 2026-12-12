@@ -10,9 +10,10 @@
 
 namespace vc {
 
-// Keys that mean "Back" in the menu. Esc is deliberately not one: it always belongs to the game's pause menu.
+// Keys that mean "Back" in the menu (one page up, then close). While the menu is open the game never sees Esc;
+// with the menu closed it reaches the game's pause menu as usual.
 inline bool IsBackVk(uint32_t vk) {
-    return vk == VK_BACK || vk == VK_NUMPAD0;
+    return vk == VK_ESCAPE || vk == VK_BACK || vk == VK_NUMPAD0;
 }
 
 // Left/Right switches category only on rows that do not own the arrows (sliders, steppers, selectors).
@@ -316,6 +317,8 @@ bool RealKeyDown(uint32_t vk);
 // Unconditionally polls hardware keyboard (GetAsyncKeyState trampoline) and XInput slots 0..3
 // for menu navigation. Must be called exactly once per rendered ImGui frame inside Menu::Render.
 MenuInput PollMenu(float dt, bool textInputActive = false);
+// Lets the key that closed the menu (Esc) reach the game again once it has been released. Call every frame.
+void ReleaseHeldBack();
 
 // Physical keyboard / pad state for free-fly; all zero when `enabled` is false.
 FlyInput PollFly(bool enabled);

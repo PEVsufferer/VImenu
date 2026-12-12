@@ -14,6 +14,7 @@
 
 ## UI & Feature Structure
 - Hotkey: `F8` (ignored while `Alt` is held; or `RB + X` / `R1 + Square` on XInput) toggles the overlay; support both mouse and keyboard/XInput navigation.
+- Back: `Esc`, `Backspace`, `Numpad 0` (or `B`) go back one page and close the menu at the top level. While the menu is open the game never sees `Esc`, including the press that closes it (held back until released); with the menu closed `Esc` belongs to the game.
 - Organize into 6 tabs:
   1. **Player:** Invincibility toggle, clear/lock wanted level, super jump, sprint multiplier, heal & refill armor.
   2. **Vehicle:** Spawn vehicle by model name, repair/wash, vehicle invincibility, torque/speed multiplier, primary/secondary color presets.

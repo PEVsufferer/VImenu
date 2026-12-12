@@ -54,17 +54,22 @@ On the first frame `DetectRuntime` picks the backend:
 - **Vehicle spawn:**
   1. Request the model, then poll it every 0.1 s, giving up after 15 s.
   2. Snapshot the vehicle pool and submit the engine's create request.
-  3. Diff the pool to find the new vehicle.
-  4. Mark it as a mission entity and seat the player.
+  3. Diff the pool to find the new vehicle (two new ones of the same model nearby: stop, seat nobody).
+  4. Mark it as a mission entity and move it to the aimed spot. The aim follows the engine's forward vector.
+  5. Unlock it, start the engine and seat the player with the warp task, resent every second;
+     `SET_PED_INTO_VEHICLE` only once, after 3 s, because it can cancel the warp.
 - **Grant all weapons:** raise the long-gun carry limit, then submit one acquire transaction per tick for each weapon the player doesn't already own.
 - **Paint presets:** the purchasable paint catalog is read once, and the closest RGB entry per paint slot is installed as a mod item.
 - **Teleport:** a far or waypoint teleport freezes the target and streams a load-scene sphere. Once the scene has loaded (or after 3 s), waypoints and landmarks probe the ground from the sky down and compare it with the water height. The target stays frozen until a surface is found, for at most 8 s.
 - **Vehicle flight:** while on and the player sits in a vehicle, gravity is off and every tick sets rotation and velocity from the input. Gravity comes back on toggle-off, exit, vehicle change or noclip, unless Anti-Gravity holds it. The host accepts no native calls during plugin shutdown, so the first tick after a reload resets gravity instead.
-- **Cash:** an inventory item, not a stat. The four presets add to the wallet item's quantity, clamped, and the balance before and after is logged.
+- **Cash:** an inventory item, not a stat. A preset first submits an inventory acquire transaction for `CURRENCY_CASH`, then watches the balance the game's scripts read (`_INVENTORY_GET_ITEM_QUANTITY_IN_PATHSET`) for 2 s. If it does not move, the wallet item's quantity is written directly, clamped. Every step is logged.
+- **Evidence logs:** spawn, seating, cash, teleport, paint and weapon removal write one `VImenu ...` line per step to the host log (`vise.log`).
 
 ## 6. Input
 
 - While the menu is open, the game sees no keyboard or mouse movement and a connected-but-idle controller. Key and button *releases* always get through, so nothing sticks.
+- `Esc` is a Back key like `Backspace` and `Numpad 0`. When it closes the menu, the game keeps not seeing it until it is released, so it does not also open the pause menu.
+- Menu keys are sampled once a frame and also recorded from `WM_KEYDOWN`, so a tap shorter than a frame still counts. Only the cached controller slot is read each frame; empty slots are probed every 2 s.
 - The menu toggle key is swallowed. On a controller, only the press that toggles the menu (X rising while RB is held) is hidden from the game, until X is released (`PadChordLatch`). Holding RB alone, or pressing X before RB, passes through.
 - Inside a category, a bumper switches to the next or previous category on release, unless a face button was pressed while it was held, so `RB + X` never also switches category.
 

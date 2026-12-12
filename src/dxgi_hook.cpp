@@ -626,6 +626,7 @@ void OnPresent(IDXGISwapChain* pSwapChain, UINT Flags) {
         }
     }
 
+    Input::ReleaseHeldBack();
     if (g_initialized && pSwapChain == g_swapChain.Get()) {
         PollIniHotReload();
         const bool focused = IsGameFocused();

@@ -334,6 +334,16 @@ struct MockWorld {
     uint32_t weatherHash = 0u;
     bool weatherNow = false;
     bool weatherPersist = false;
+    bool weatherLockFlag = false;
+    uint32_t weatherPrev = 0u;  // GET_CURR_WEATHER_STATE
+    uint32_t weatherNext = 0u;
+    bool weatherFrozen = false;
+    int weatherStateSets = 0;
+    int clockHour = 12;
+    int clockMinute = 0;
+    bool clockPaused = false;
+    bool clockSkipEvent = false;
+    int clockSets = 0;
     // Sprint / super jump.
     bool jumping = false;
     float moveRate = 1.0f;
@@ -366,6 +376,8 @@ struct MockWorld {
     uint32_t paintSlot2 = 0u;
     bool paintSlotSticky = false;  // an occupied slot refuses a new item until the old one is removed
     vise::NativeHandle paintedVeh{};
+    bool hasNativeCash = false;  // the inventory natives answer
+    int64_t nativeCash = 0;
     std::string log;
 };
 
@@ -527,8 +539,22 @@ vise_status_t VISE_CALL MockInvokeNative(void* user, uint64_t hash, vise_native_
         case N::ENTITY::GET_ENTITY_COORDS:
             PackVec3Returns(ctx, isVeh ? m->vehPos : m->pedPos);
             return VISE_OK;
-        case N::ENTITY::GET_ENTITY_FORWARD_VECTOR:
-            PackVec3Returns(ctx, { 0.0f, 1.0f, 0.0f });
+        case N::ENTITY::GET_ENTITY_FORWARD_VECTOR:  // the SDK convention: forward = (-sin h, cos h)
+            PackVec3Returns(ctx, { -std::sin(m->heading), std::cos(m->heading), 0.0f });
+            return VISE_OK;
+        case N::INVENTORY::_INVENTORY_GET_INVENTORY_ID_FROM_PED:
+            if (!m->hasNativeCash) {
+                return VISE_ERR_NOT_FOUND;
+            }
+            ctx->return_count = 1u;
+            ctx->returns[0] = 42u;
+            return VISE_OK;
+        case N::INVENTORY::_INVENTORY_GET_ITEM_QUANTITY_IN_PATHSET:
+            if (!m->hasNativeCash || static_cast<int32_t>(ctx->args[0]) != 42) {
+                return VISE_ERR_NOT_FOUND;
+            }
+            ctx->return_count = 1u;
+            ctx->returns[0] = static_cast<uint64_t>(m->nativeCash);
             return VISE_OK;
         case N::ENTITY::GET_ENTITY_VELOCITY:
             PackVec3Returns(ctx, m->velocity);
@@ -601,6 +627,44 @@ vise_status_t VISE_CALL MockInvokeNative(void* user, uint64_t hash, vise_native_
             m->weatherHash = static_cast<uint32_t>(ctx->args[0]);
             m->weatherNow = ctx->args[1] != 0u;
             m->weatherPersist = ctx->args[2] != 0u;
+            m->weatherLockFlag = ctx->args[5] != 0u;
+            return VISE_OK;
+        case N::MISC::SET_CURR_WEATHER_STATE:
+            m->weatherPrev = static_cast<uint32_t>(ctx->args[0]);
+            m->weatherNext = static_cast<uint32_t>(ctx->args[1]);
+            m->weatherFrozen = ctx->args[3] != 0u;
+            ++m->weatherStateSets;
+            return VISE_OK;
+        case N::MISC::GET_CURR_WEATHER_STATE:
+            *reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(ctx->args[0])) = m->weatherPrev;
+            *reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(ctx->args[1])) = m->weatherNext;
+            *reinterpret_cast<float*>(static_cast<uintptr_t>(ctx->args[2])) = 0.0f;
+            return VISE_OK;
+        case N::MISC::_SET_WEATHER_TYPE_FROZEN:
+            m->weatherFrozen = ctx->args[0] != 0u;
+            return VISE_OK;
+        case N::MISC::CLEAR_WEATHER_TYPE_PERSIST:
+            m->weatherPersist = false;
+            return VISE_OK;
+        case N::CLOCK::GET_CLOCK_HOURS:
+            ctx->return_count = 1u;
+            ctx->returns[0] = static_cast<uint64_t>(m->clockHour);
+            return VISE_OK;
+        case N::CLOCK::GET_CLOCK_MINUTES:
+            ctx->return_count = 1u;
+            ctx->returns[0] = static_cast<uint64_t>(m->clockMinute);
+            return VISE_OK;
+        case N::CLOCK::SET_CLOCK_TIME:
+            m->clockHour = static_cast<int>(ctx->args[0]);
+            m->clockMinute = static_cast<int>(ctx->args[1]);
+            m->clockSkipEvent = ctx->args[3] != 0u;
+            ++m->clockSets;
+            return VISE_OK;
+        case N::CLOCK::PAUSE_CLOCK:
+            m->clockPaused = ctx->args[0] != 0u;
+            return VISE_OK;
+        case N::CLOCK::_IS_CLOCK_PAUSED:
+            ReturnBool(ctx, m->clockPaused);
             return VISE_OK;
         case N::PED::IS_PED_JUMPING:
             ReturnBool(ctx, m->jumping);
@@ -1200,9 +1264,9 @@ void TestMenuNavTracker() {
     hw.padButtons = 0x2000u;
     CHECK(tr.Update(hw, 0.016f).back);     // a fresh press works
 
-    // Backspace and Numpad 0 are Back; Esc is not (it always belongs to the game's pause menu).
-    CHECK(vc::IsBackVk(VK_BACK) && vc::IsBackVk(VK_NUMPAD0));
-    CHECK(!vc::IsBackVk(VK_ESCAPE) && !vc::IsBackVk(VK_RETURN));
+    // Esc, Backspace and Numpad 0 are Back (Esc only reaches the game while the menu is closed).
+    CHECK(vc::IsBackVk(VK_ESCAPE) && vc::IsBackVk(VK_BACK) && vc::IsBackVk(VK_NUMPAD0));
+    CHECK(!vc::IsBackVk(VK_RETURN) && !vc::IsBackVk(VK_F8));
 
     // Alt guard: the toggle key is ignored while Alt is held, so Alt+F4 / Alt+F8 reach Windows.
     CHECK(vc::ToggleKeyActive(VK_F8, VK_F8, false));
@@ -1440,17 +1504,19 @@ void TestSandboxAdditions() {
         sb.SeatPlayerIn(&host, world.vehHandle);
         CHECK(world.warpCalls == 1 && sb.Snapshot().busy == false);  // busy is refreshed on the next tick
         sb.Tick(&host, 0u, {}, none, 0.1f);
-        CHECK(sb.Snapshot().busy && world.seatCalls == 1);  // seated directly on the very first tick
+        // Only the warp task: SET_PED_INTO_VEHICLE next to it would cancel the warp.
+        CHECK(sb.Snapshot().busy && world.warpCalls == 1 && world.seatCalls == 0);
         world.inVehicle = world.entering = true;  // "using" the vehicle is not the same as sitting in it
-        sb.Tick(&host, 0u, {}, none, 0.2f);
-        CHECK(sb.Snapshot().busy && world.seatCalls == 2);
+        sb.Tick(&host, 0u, {}, none, 1.0f);
+        CHECK(sb.Snapshot().busy && world.warpCalls == 2 && world.seatCalls == 0);  // retried after a second
         world.entering = false;  // the game now agrees
         sb.Tick(&host, 0u, {}, none, 0.1f);
         sb.Tick(&host, 0u, {}, none, 0.1f);
         CHECK(!sb.Snapshot().busy);
-        const int seated = world.seatCalls;
+        CHECK(world.log.find("VImenu seat: player inside vehicle") != std::string::npos);
+        const int warped = world.warpCalls;
         sb.Tick(&host, 0u, {}, none, 1.0f);
-        CHECK(world.seatCalls == seated);  // done: no more retries
+        CHECK(world.warpCalls == warped && world.seatCalls == 0);  // done: no more retries
 
         // A vehicle that never accepts the player: give up after the timeout, with an honest status.
         MockWorld stuck{};
@@ -1465,6 +1531,8 @@ void TestSandboxAdditions() {
             sb2.Tick(&host2, 0u, {}, none, 0.1f);
         }
         CHECK(!sb2.Snapshot().busy && sb2.Snapshot().status == "Spawned, but could not seat the player");
+        CHECK(stuck.seatCalls == 1 && stuck.warpCalls >= 3);  // the direct seat only once, late
+        CHECK(stuck.log.find("VImenu seat: gave up") != std::string::npos);
     }
 
     // Weather applies at once and persists (SET_WEATHER_TYPE replaces the legacy _NOW / _NOW_PERSIST natives).
@@ -1476,9 +1544,82 @@ void TestSandboxAdditions() {
         w.a = 1;
         sb.Tick(&host, 0u, {}, { w }, 0.016f);
         CHECK(world.weatherHash == vc::kWeathers[1].hash && world.weatherNow && world.weatherPersist);
+        CHECK(world.weatherNext == vc::kWeathers[1].hash && world.weatherPrev == vc::kWeathers[1].hash);
+        CHECK(!world.weatherLockFlag && !world.weatherFrozen);  // no lock: the game may move on later
+        CHECK(world.log.find("VImenu weather: set") != std::string::npos);
         w.a = 99;  // out of range: unchanged
         sb.Tick(&host, 0u, {}, { w }, 0.016f);
         CHECK(world.weatherHash == vc::kWeathers[1].hash);
+    }
+
+    // Lock Weather: freezes the pick and puts it back when the game's weather script changes it.
+    {
+        MockWorld world{};
+        const vise_host_api_v1 host = MakeMockHost(world);
+        vc::Sandbox sb;
+        vc::SandboxToggles t{};
+        world.weatherPrev = world.weatherNext = vc::kWeathers[2].hash;
+        t.lockWeather = true;
+        sb.Tick(&host, 0u, t, {}, 0.016f);  // nothing picked yet: holds the current weather
+        CHECK(world.weatherFrozen && world.weatherLockFlag && world.weatherNext == vc::kWeathers[2].hash);
+        vc::SandboxCommand w = Cmd(vc::SandboxCmd::SetWeather);
+        w.a = 4;
+        sb.Tick(&host, 0u, t, { w }, 0.016f);
+        CHECK(world.weatherNext == vc::kWeathers[4].hash && world.weatherFrozen);
+        world.weatherPrev = world.weatherNext = vc::kWeathers[0].hash;  // the game moves it
+        const int sets = world.weatherStateSets;
+        sb.Tick(&host, 0u, t, {}, 1.0f);
+        CHECK(world.weatherStateSets == sets);  // checked every 2 s, not every tick
+        sb.Tick(&host, 0u, t, {}, 1.1f);
+        CHECK(world.weatherNext == vc::kWeathers[4].hash && world.weatherStateSets == sets + 1);
+        CHECK(world.log.find("weather: the game moved it") != std::string::npos);
+        for (int i = 0; i < 100; ++i) {  // a game that keeps fighting back cannot flood the log
+            world.weatherPrev = world.weatherNext = vc::kWeathers[0].hash;
+            sb.Tick(&host, 0u, t, {}, 2.1f);
+        }
+        size_t lines = 0;
+        for (size_t at = world.log.find("the game moved it"); at != std::string::npos;
+             at = world.log.find("the game moved it", at + 1)) {
+            ++lines;
+        }
+        CHECK(lines >= 5 && lines <= 10);
+        t.lockWeather = false;
+        sb.Tick(&host, 0u, t, {}, 0.016f);
+        CHECK(!world.weatherFrozen && !world.weatherPersist);
+    }
+
+    // Time of Day: SET_CLOCK_TIME with the time-skip event, and the read-back is logged on the next tick.
+    // Freeze Clock pauses the clock and sets it back once a second when the game moves it.
+    {
+        MockWorld world{};
+        const vise_host_api_v1 host = MakeMockHost(world);
+        vc::Sandbox sb;
+        vc::SandboxToggles t{};
+        vc::SandboxCommand c = Cmd(vc::SandboxCmd::SetClock);
+        c.a = 21;
+        c.b = 30;
+        sb.Tick(&host, 0u, t, { c }, 0.016f);
+        CHECK(world.clockHour == 21 && world.clockMinute == 30 && world.clockSkipEvent);
+        CHECK(world.log.find("clock: set to 21:30, reads 21:30") != std::string::npos);
+        t.freezeClock = true;
+        sb.Tick(&host, 0u, t, {}, 0.016f);
+        CHECK(world.clockPaused && world.log.find("clock: freeze at 21:30") != std::string::npos);
+        world.clockMinute = 45;  // the game moves it anyway
+        sb.Tick(&host, 0u, t, {}, 1.1f);
+        CHECK(world.clockHour == 21 && world.clockMinute == 30 && world.clockPaused);
+        c.a = 6;
+        c.b = 0;
+        sb.Tick(&host, 0u, t, { c }, 0.016f);  // a new time while frozen becomes the held time
+        world.clockMinute = 7;
+        sb.Tick(&host, 0u, t, {}, 1.1f);
+        CHECK(world.clockHour == 6 && world.clockMinute == 0);
+        t.freezeClock = false;
+        sb.Tick(&host, 0u, t, {}, 0.016f);
+        CHECK(!world.clockPaused);
+        const int sets = world.clockSets;
+        world.clockMinute = 9;
+        sb.Tick(&host, 0u, t, {}, 1.1f);
+        CHECK(world.clockSets == sets);  // unfrozen: the clock runs
     }
 
     // Settings-driven limits: sprint max caps the multiplier, noclip speed scales free-fly, both clamp.
@@ -1619,6 +1760,7 @@ uint32_t g_poolSlots[4]{};
 alignas(16) uint8_t g_archetype[0x80]{};
 FakePool g_pool{};
 vise::Vec3 g_spawnPos{};
+vise::Vec3 g_spawnOffset{};  // where the fake engine really puts the vehicle, relative to the request
 float g_spawnHeading = 0.0f;
 int g_spawnSubmits = 0;
 int64_t g_walletItem[4]{};  // the quantity is the fourth qword
@@ -1634,7 +1776,8 @@ uint32_t FakeSubmitVehicle(const uint8_t* req, const void*, int* status) {
     std::memcpy(g_poolStorage + 0x100 + 0x20, &archetype, sizeof(archetype));
     ++g_poolSlots[1];
     g_engineWorld->vehExists = true;
-    g_engineWorld->vehPos = g_spawnPos;
+    g_engineWorld->vehPos = { g_spawnPos.x + g_spawnOffset.x, g_spawnPos.y + g_spawnOffset.y,
+                              g_spawnPos.z + g_spawnOffset.z };
     *status = 5;
     return 1u;
 }
@@ -1666,6 +1809,33 @@ void FakeForEach(void*, const void*, FakeFindCtx* ctx) {
 }
 
 void FakeFindFirst() {}
+
+// The inventory acquire transaction: the ped resolves to an entity, its id to an inventory, the submit hands
+// out a transaction id. g_txCredits makes a CURRENCY_CASH grant land in the wallet, as the game would.
+alignas(16) uint8_t g_fakePedEntity[0x100]{};
+alignas(16) uint8_t g_fakeInventory[0x200]{};
+bool g_txCredits = false;
+int g_txSubmits = 0;
+uint32_t g_txKey = 0u;
+uint32_t g_txQuantity = 0u;
+
+void* FakeResolvePed(const vise::NativeHandle*) {
+    return g_fakePedEntity;
+}
+
+void* FakeInventoryById(uint32_t) {
+    return g_fakeInventory;
+}
+
+void FakeTxSubmit(void*, uint32_t* tx, const uint8_t* req, void*) {
+    ++g_txSubmits;
+    std::memcpy(&g_txKey, req + 0x64, sizeof(g_txKey));
+    std::memcpy(&g_txQuantity, req + 0x74, sizeof(g_txQuantity));
+    *tx = 7u;
+    if (g_txCredits && g_txKey == 0x7C407083u) {
+        g_walletItem[3] += g_txQuantity;
+    }
+}
 
 void InstallFakeSpawner(FakeImage& img, MockWorld& world) {
     g_engineWorld = &world;
@@ -1711,8 +1881,28 @@ void TestSpawnPlacementAndSeat() {
 
         // Spawn Inside: seated on the same tick the vehicle shows up, model released.
         sb.Tick(&host, img.Addr(), {}, none, 0.11f);
-        CHECK(world.seatCalls == 1 && world.modelReleases == 1);
+        CHECK(world.warpCalls == 1 && world.seatCalls == 0 && world.modelReleases == 1);
         CHECK(sb.Snapshot().status == "Spawned testcar");
+        CHECK(world.log.find("VImenu spawn: aim from ped") != std::string::npos);
+        CHECK(world.log.find("VImenu spawn: vehicle moved to") != std::string::npos);
+    }
+
+    // The engine puts the vehicle somewhere else (here 8 m behind the aim): it is moved to where it was aimed.
+    {
+        MockWorld world{};
+        InstallFakeSpawner(img, world);
+        g_spawnOffset = { 0.0f, -8.0f, 0.0f };
+        const vise_host_api_v1 host = MakeMockHost(world);
+        vc::Sandbox sb;
+        vc::SandboxToggles t{};
+        t.spawnInside = false;
+        sb.Tick(&host, img.Addr(), t, { SpawnCmd() }, 0.11f);
+        const vise::Vec3 aimed = g_spawnPos;
+        CHECK(Near(world.vehPos.y, aimed.y - 8.0f, 0.01f));
+        sb.Tick(&host, img.Addr(), t, none, 0.11f);
+        CHECK(Near(world.vehPos.x, aimed.x, 0.01f) && Near(world.vehPos.y, aimed.y, 0.01f));
+        CHECK(world.log.find("off by 8.00 m") != std::string::npos);
+        g_spawnOffset = {};
     }
 
     // From inside a vehicle the new one needs more room; ground far off the player's level is ignored.
@@ -1884,6 +2074,36 @@ void TestPaint() {
         sb.Tick(&host, img.Addr(), {}, { paint }, 0.016f);
         CHECK(world.paintSlot1 == 0x01C81D25u && world.paintSlot2 == 0u);
     }
+    // A catalog too long for one tick is read over several; the paint lands once it is complete.
+    {
+        FakeImage big;
+        constexpr uint32_t kCount = 300u;  // more than one tick's budget
+        big.Put(0x0AB83EC0u, big.Addr() + kDb);
+        big.Put(0x0AB83EB8u, big.Addr() + kDb + 0x100u);
+        big.Put(kDb + 0x114u, kCount);
+        big.Put(kDb + 0x118u, big.Addr() + kDb + 0x200u);
+        big.Put(kDb + 0x300u, uint32_t{ 0x03u });
+        const uint32_t hashes[] = { 0x01C81D25u, 0x021E1E24u };
+        for (uint32_t i = 0; i < 2u; ++i) {  // only the last entries are paints; the rest are unreadable
+            const size_t rel = 0x1000u + i * 0x80u;
+            big.Put(kDb + 0x200u + (kCount - 2u + i) * 4u, static_cast<uint32_t>(rel));
+            big.Put(kDb + rel + 0x19u, uint8_t{ 1u });
+            big.Put(kDb + rel + 0x20u, hashes[i]);
+            big.Put(kDb + rel + 0x2Cu, uint32_t{ 1u });
+            big.Put(kDb + rel + 0x50u, big.Addr() + kDb + 0x300u);
+        }
+        MockWorld world{};
+        world.inVehicle = true;
+        const vise_host_api_v1 host = MakeMockHost(world);
+        vc::Sandbox sb;
+        sb.Tick(&host, big.Addr(), {}, { paint }, 0.016f);
+        CHECK(world.paintSlot1 == 0u && sb.Snapshot().status == "Reading the paint catalog..." && sb.Snapshot().busy);
+        sb.Tick(&host, big.Addr(), {}, none, 0.016f);
+        CHECK(world.paintSlot1 == 0x01C81D25u && world.paintSlot2 == 0x021E1E24u);
+        CHECK(sb.Snapshot().status == "Paint: Racing Red");
+        CHECK(world.log.find("VImenu paint: Racing Red on vehicle") != std::string::npos);
+    }
+
     // On foot: the vehicle spawned last is painted; once it is gone there is nothing to paint.
     {
         catalog({ 0x01C81D25u, 0x021E1E24u });
@@ -1936,7 +2156,9 @@ void TestCurrencyPresets() {
     sb.Tick(&host, img.Addr(), {}, { add }, 0.016f);
     CHECK(g_walletItem[3] == 1'001'234);
     CHECK(sb.Snapshot().status == "Cash: $1,234 -> $1,001,234");
-    CHECK(world.log.find("currency_stat_presets: $1,234 -> $1,001,234") != std::string::npos);
+    CHECK(world.log.find("VImenu cash: inventory acquire transaction (CURRENCY_CASH x 1000000) refused") !=
+          std::string::npos);  // no transaction routines in this image: straight to the direct write
+    CHECK(world.log.find("VImenu cash: direct wallet write $1,234 -> $1,001,234") != std::string::npos);
 
     add.a = 99;  // not a preset
     sb.Tick(&host, img.Addr(), {}, { add }, 0.016f);
@@ -1948,6 +2170,61 @@ void TestCurrencyPresets() {
     CHECK(g_walletItem[3] == 1'001'234 && sb.Snapshot().status == "Cash is not available right now");
     sb.Tick(&host, 0u, {}, { add }, 0.016f);  // unknown build
     CHECK(g_walletItem[3] == 1'001'234 && sb.Snapshot().status == "Cash is not available right now");
+
+    // With the transaction routines: the grant goes through the queue first.
+    const std::vector<vc::SandboxCommand> none;
+    g_hasWallet = true;
+    img.Jump(0x0526E340u, &FakeResolvePed);
+    img.Jump(0x004DD470u, &FakeInventoryById);
+    img.Jump(0x02EE4C60u, &FakeTxSubmit);
+    img.Put(0x0AB3CD80u, uint32_t{ 0xFFFFFFFFu });
+    const uint32_t entityId = 5u;
+    std::memcpy(g_fakePedEntity + 0x9C, &entityId, sizeof(entityId));
+
+    // The transaction credits the wallet: no direct write on top of it.
+    {
+        MockWorld w{};
+        const vise_host_api_v1 h = MakeMockHost(w);
+        vc::Sandbox s;
+        g_walletItem[3] = 1'234;
+        g_txCredits = true;
+        g_txSubmits = 0;
+        add.a = 0;
+        s.Tick(&h, img.Addr(), {}, { add }, 0.016f);
+        CHECK(g_txSubmits == 1 && g_txKey == 0x7C407083u && g_txQuantity == 10'000u);
+        CHECK(s.Snapshot().busy);
+        s.Tick(&h, img.Addr(), {}, none, 0.3f);
+        CHECK(g_walletItem[3] == 11'234 && !s.Snapshot().busy);
+        CHECK(s.Snapshot().status == "Cash: $1,234 -> $11,234");
+        CHECK(w.log.find("VImenu cash: transaction credited") != std::string::npos);
+        CHECK(w.log.find("direct wallet write") == std::string::npos);
+    }
+
+    // The transaction is accepted but the balance never moves: after 2 s, the direct write, then a second look.
+    {
+        MockWorld w{};
+        w.hasNativeCash = true;
+        w.nativeCash = 1'234;
+        const vise_host_api_v1 h = MakeMockHost(w);
+        vc::Sandbox s;
+        g_walletItem[3] = 1'234;
+        g_txCredits = false;
+        add.a = 0;
+        s.Tick(&h, img.Addr(), {}, { add }, 0.016f);
+        CHECK(w.log.find("VImenu cash: +$10,000 requested; wallet before: inventory native=$1,234, item in memory=$1,234") !=
+              std::string::npos);
+        for (int i = 0; i < 7; ++i) {
+            s.Tick(&h, img.Addr(), {}, none, 0.3f);
+        }
+        CHECK(g_walletItem[3] == 11'234);
+        CHECK(w.log.find("VImenu cash: transaction did not change the balance") != std::string::npos);
+        CHECK(w.log.find("VImenu cash: direct wallet write $") != std::string::npos);
+        for (int i = 0; i < 5; ++i) {
+            s.Tick(&h, img.Addr(), {}, none, 0.3f);
+        }
+        CHECK(w.log.find("after the direct write: inventory native=$1,234") != std::string::npos);
+        CHECK(!s.Snapshot().busy);
+    }
 }
 
 void TestVehicleFlight() {

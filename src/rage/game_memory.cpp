@@ -34,8 +34,6 @@ constexpr uintptr_t kRvaLocalPlayerInventory = 0x02EDE700u;
 constexpr uintptr_t kRvaItemDefLookup = 0x03338D40u;
 constexpr uintptr_t kRvaInventoryForEach = 0x02EB7360u;
 constexpr uintptr_t kRvaInventoryFindFirst = 0x02EB7310u;
-constexpr uint32_t kCurrencyCashHash = 0x7C407083u;   // CURRENCY_CASH
-constexpr uint32_t kWalletPathsetHash = 0x96F2DE61u;  // PATHSET_PLAYER_CURRENCY
 constexpr uintptr_t kInventoryItemQuantity = 0x18u;   // i64
 constexpr uint32_t kTraitPaint = 0x03u;
 constexpr uintptr_t kMaxUserAddress = 0x00007FFFFFFEFFFFull;
@@ -378,37 +376,56 @@ int64_t AddCashClamped(int64_t balance, int64_t delta) noexcept {
     return balance > kMaxCash - delta ? kMaxCash : balance + delta;
 }
 
-bool AddWalletCash(uintptr_t imageBase, int64_t delta, int64_t& before, int64_t& after) noexcept {
-    before = after = 0;
+// Address of the wallet's quantity field, 0 when the wallet cannot be reached.
+uintptr_t WalletQuantityAddress(uintptr_t imageBase) noexcept {
     if (imageBase == 0u || !IsCode(imageBase + kRvaLocalPlayerInventory) || !IsCode(imageBase + kRvaItemDefLookup) ||
         !IsCode(imageBase + kRvaInventoryForEach) || !IsCode(imageBase + kRvaInventoryFindFirst)) {
-        return false;
+        return 0u;
     }
     const uintptr_t item = SehFindWalletCash(imageBase);
-    const uintptr_t quantity = item + kInventoryItemQuantity;
-    if (item == 0u || !SafeRead(quantity, before)) {
+    return item == 0u ? 0u : item + kInventoryItemQuantity;
+}
+
+bool ReadWalletCash(uintptr_t imageBase, int64_t& out) noexcept {
+    out = 0;
+    const uintptr_t quantity = WalletQuantityAddress(imageBase);
+    return quantity != 0u && SafeRead(quantity, out);
+}
+
+bool AddWalletCash(uintptr_t imageBase, int64_t delta, int64_t& before, int64_t& after) noexcept {
+    before = after = 0;
+    const uintptr_t quantity = WalletQuantityAddress(imageBase);
+    if (quantity == 0u || !SafeRead(quantity, before)) {
         return false;
     }
     const int64_t target = AddCashClamped(before, delta);
     return SafeWriteI64(quantity, target) && SafeRead(quantity, after) && after == target;
 }
 
-std::vector<PaintItem> EnumeratePaints(const vise_host_api_v1* host, uintptr_t imageBase) {
-    std::vector<PaintItem> out;
-    uintptr_t catalog = 0u;
-    uintptr_t database = 0u;
-    uint32_t count = 0u;
-    uintptr_t offsets = 0u;
-    if (imageBase == 0u || !SafeRead(imageBase + kRvaModItemCatalog, catalog) ||
-        !SafeRead(imageBase + kRvaItemDatabaseBase, database) || database < 0x10000u ||
-        !SafeRead(catalog + 0x14u, count) || count == 0u || count > 32768u || !SafeRead(catalog + 0x18u, offsets)) {
-        return out;
+bool StepPaintScan(const vise_host_api_v1* host, uintptr_t imageBase, PaintScan& scan, uint32_t budget) {
+    if (scan.done) {
+        return true;
+    }
+    if (!scan.started) {
+        uintptr_t catalog = 0u;
+        if (imageBase == 0u || !SafeRead(imageBase + kRvaModItemCatalog, catalog) ||
+            !SafeRead(imageBase + kRvaItemDatabaseBase, scan.database) || scan.database < 0x10000u ||
+            !SafeRead(catalog + 0x14u, scan.count) || scan.count == 0u || scan.count > 32768u ||
+            !SafeRead(catalog + 0x18u, scan.offsets)) {
+            return false;
+        }
+        scan.started = true;
+        scan.next = 0u;
+        scan.items.clear();
     }
 
     const vise::game::NativeInvoker inv(host);
-    for (uint32_t i = 0u; i < count; ++i) {
+    const uint32_t end = scan.count - scan.next > budget ? scan.next + budget : scan.count;
+    const uintptr_t database = scan.database;
+    std::vector<PaintItem>& out = scan.items;
+    for (uint32_t i = scan.next; i < end; ++i) {
         uint32_t relOffset = 0u;
-        if (!SafeRead(offsets + static_cast<uintptr_t>(i) * sizeof(uint32_t), relOffset) || relOffset == 0u) {
+        if (!SafeRead(scan.offsets + static_cast<uintptr_t>(i) * sizeof(uint32_t), relOffset) || relOffset == 0u) {
             continue;
         }
         const uintptr_t item = database + relOffset;
@@ -441,7 +458,15 @@ std::vector<PaintItem> EnumeratePaints(const vise_host_api_v1* host, uintptr_t i
         out.push_back({ modHash, slot == 0xFFFFFFFFu ? 0u : slot, static_cast<uint8_t>(std::clamp(r, 0, 255)),
                         static_cast<uint8_t>(std::clamp(g, 0, 255)), static_cast<uint8_t>(std::clamp(b, 0, 255)) });
     }
-    return out;
+    scan.next = end;
+    scan.done = scan.next >= scan.count;
+    return scan.done;
+}
+
+std::vector<PaintItem> EnumeratePaints(const vise_host_api_v1* host, uintptr_t imageBase) {
+    PaintScan scan;
+    (void)StepPaintScan(host, imageBase, scan, 32768u);
+    return std::move(scan.items);
 }
 
 uint32_t ClosestPaint(const std::vector<PaintItem>& items, uint8_t r, uint8_t g, uint8_t b, uint32_t slotHash) noexcept {
