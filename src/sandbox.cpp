@@ -184,6 +184,9 @@ void ClampToggles(SandboxToggles& t) noexcept {
     t.trafficDensity = ClampOr(t.trafficDensity, kDensityMin, kDensityMax, 1.0f);
     t.pedDensity = ClampOr(t.pedDensity, kDensityMin, kDensityMax, 1.0f);
     t.flightPreset = std::clamp(t.flightPreset, 0, static_cast<int>(std::size(kFlightPresets)) - 1);
+    t.guardFormation = std::clamp(t.guardFormation, 0, static_cast<int>(std::size(kGuardFormations)) - 1);
+    t.guardWeapon = std::clamp(t.guardWeapon, 0, static_cast<int>(std::size(kWeaponCatalog)) - 1);
+    t.screenFilter = std::clamp(t.screenFilter, 0, static_cast<int>(std::size(kScreenFilters)) - 1);
 }
 
 FlightState FlightStep(vise::Vec3 rotRad, const NoclipInput& in, float speed, float dt) noexcept {
@@ -292,6 +295,8 @@ void Sandbox::Tick(const vise_host_api_v1* host,
         ResetStuck(host, true);
     }
     snap_.trackedSpawns = static_cast<int>(spawned_.Count());
+    snap_.bodyguards = static_cast<int>(guards_.size());
+    snap_.outfitCount = static_cast<int>(outfits_.size());
 }
 
 SandboxSnapshot Sandbox::Snapshot() const {
@@ -454,6 +459,8 @@ void Sandbox::ApplyToggles(const vise_host_api_v1* host, const SandboxToggles& t
     }
 
     ApplyWorldAndCombat(host, t, dt);
+    ApplyCheats(host, t);
+    StepBodyguards(host, t, dt);
     StepNoclip(host, t, dt);
     StepFlight(host, t, dt);
     applied_ = t;
@@ -546,6 +553,195 @@ void Sandbox::StripTrackers(const vise_host_api_v1* host, vise::NativeHandle veh
                                                     : "GPS tracker removed";
     } else {
         snap_.status = "The game kept the GPS tracker on this vehicle";
+    }
+}
+
+// Path A: PLAYER::_CHANGE_PLAYER_TO_PED with the partner's live ped, only when the game reports it ready.
+// A partner that is not spawned nearby is reported, not brought over (that needs ped script-lock edits).
+void Sandbox::SwitchProtagonist(const vise_host_api_v1* host) noexcept {
+    const vise::game::Protagonist prot(host);
+    if (prot.is_swap_active() || vise::game::Streaming(host).is_player_switch_in_progress()) {
+        snap_.status = "A character switch is already in progress";
+        return;
+    }
+    const uint32_t cur = prot.get_character_hash(0);
+    const uint32_t partner = prot.get_partner_character_hash();
+    vise::NativeHandle target = prot.get_partner_ped();
+    if (!target.valid() && partner != 0u && prot.is_perschar_ready(partner)) {
+        target = prot.get_perschar_ped(prot.query_perschar(partner));
+    }
+    if (!target.valid() || !Entity(host, target).exists() || Same(target, ped_)) {
+        LogF(host, "protagonist: no partner ped (current=0x%08X partner=0x%08X)", cur, partner);
+        snap_.status = "The other protagonist is not spawned nearby";
+        return;
+    }
+    if (!prot.is_ped_ready_for_switch(target)) {
+        snap_.status = "The other protagonist is not ready to switch right now";
+        return;
+    }
+    const bool ok = prot.change_player_to_ped(0u, target, false, false, false);
+    LogF(host, "protagonist: switch from 0x%08X to partner 0x%08X ped %llx %s", cur, partner, Id(target),
+         ok ? "accepted" : "declined");
+    snap_.status = ok ? "Switched protagonist" : "The game declined the switch";
+}
+
+// PED::_SET_PRESET_OUTFIT_FOR_PED (Ped, u32 preset) -> bool, with a preset the outfit manager has loaded.
+void Sandbox::ApplyOutfit(const vise_host_api_v1* host, int32_t idx) noexcept {
+    if (outfits_.empty()) {
+        snap_.status = "Scan the outfit presets first";
+        return;
+    }
+    if (idx < 0) {  // random, never the one on now
+        outfitRng_ = outfitRng_ * 1664525u + 1013904223u;
+        idx = static_cast<int32_t>((outfitRng_ >> 8) % outfits_.size());
+        if (idx == snap_.outfitApplied && outfits_.size() > 1u) {
+            idx = (idx + 1) % static_cast<int32_t>(outfits_.size());
+        }
+    }
+    idx = std::clamp(idx, 0, static_cast<int32_t>(outfits_.size()) - 1);
+    const uint32_t hash = outfits_[static_cast<size_t>(idx)];
+    const bool ok = vise::game::NativeInvoker(host).call<bool>(N::PED::_SET_PRESET_OUTFIT_FOR_PED, ped_, hash);
+    LogF(host, "wardrobe: preset 0x%08X (%d of %zu) %s", hash, idx + 1, outfits_.size(), ok ? "accepted" : "refused");
+    if (ok) {
+        snap_.outfitApplied = idx;
+    }
+    snap_.status = ok ? Fmt("Outfit preset %.0f of %.0f", idx + 1.0, static_cast<double>(outfits_.size()))
+                      : "The game refused that outfit for this character";
+}
+
+// The nearest living pedestrian joins the player's group with the player's relationship group (so it never
+// turns on the player), stays in the group, fights instead of fleeing, and gets the chosen weapon.
+void Sandbox::RecruitBodyguard(const vise_host_api_v1* host, uintptr_t imageBase, int32_t weapon) noexcept {
+    std::erase_if(guards_, [host](vise::NativeHandle g) { return !Entity(host, g).exists(); });
+    if (guards_.size() >= kMaxBodyguards) {
+        snap_.status = Fmt("Already %.0f bodyguards (the most)", static_cast<double>(kMaxBodyguards));
+        return;
+    }
+    const vise::Vec3 pos = Entity(host, ped_).coords(true);
+    vise::NativeHandle pick{};
+    for (const rage::mem::NearbyPed& p : rage::mem::FindNearbyPeds(host, imageBase, ped_, pos, kRecruitRadius, 16u)) {
+        const bool already = std::any_of(guards_.begin(), guards_.end(), [&p](vise::NativeHandle g) {
+            return Same(g, p.handle);
+        });
+        if (!already && !Same(p.handle, vehicle_)) {
+            pick = p.handle;
+            break;
+        }
+    }
+    if (!pick.valid()) {
+        snap_.status = imageBase == 0u ? "Recruiting needs the game image (not found yet)"
+                                       : "No pedestrian within 40 m to recruit";
+        return;
+    }
+    ConfigureGuard(host, pick);
+    const WeaponEntry& w = kWeaponCatalog[static_cast<size_t>(std::clamp(
+        weapon, 0, static_cast<int32_t>(std::size(kWeaponCatalog)) - 1))];
+    const bool armed = rage::mem::SubmitWeaponAcquire(imageBase, pick, w.key, w.ammo);
+    guards_.push_back(pick);
+    LogF(host, "bodyguards: recruited ped %llx (%zu of %zu), weapon %s %s", Id(pick), guards_.size(), kMaxBodyguards,
+         w.name, armed ? "given" : "refused");
+    snap_.status = std::string("Bodyguard recruited") + (armed ? std::string(" with ") + w.name : std::string());
+}
+
+void Sandbox::ConfigureGuard(const vise_host_api_v1* host, vise::NativeHandle guard) noexcept {
+    const vise::game::NativeInvoker inv(host);
+    const vise::game::Ped g(host, guard);
+    const vise::game::Ped me(host, ped_);
+    const vise::NativeHandle group = me.get_ped_group_index();
+    if (group.valid()) {
+        (void)inv.invoke_void(N::PED::SET_GROUP_SEPARATION_RANGE, group, 250.0f);
+        (void)inv.invoke_void(N::PED::SET_GROUP_FORMATION, group, static_cast<int32_t>(applied_.guardFormation));
+        (void)g.set_as_group_member(group);
+    }
+    const uint32_t rel = inv.call<uint32_t>(N::PED::GET_PED_RELATIONSHIP_GROUP_HASH, ped_);
+    if (rel != 0u) {
+        (void)inv.invoke_void(N::PED::SET_PED_RELATIONSHIP_GROUP_HASH, guard, rel);
+    }
+    using vise::game::CombatAttribute;
+    using vise::game::PedConfigFlag;
+    (void)g.set_never_leaves_group(true);
+    (void)g.set_config_flag(PedConfigFlag::kKeepRelationshipGroupAfterCleanUp, true);
+    (void)g.set_config_flag(PedConfigFlag::kDisableExplosionReactions, true);
+    (void)g.set_combat_attribute(CombatAttribute::kAlwaysFlee, false);
+    (void)g.set_combat_attribute(CombatAttribute::kAlwaysFight, true);
+    (void)g.set_combat_attribute(CombatAttribute::kUseCover, true);
+    (void)g.set_combat_attribute(CombatAttribute::kUseInfiniteClips, true);
+    (void)inv.invoke_void(N::PED::SET_PED_COMBAT_ABILITY, guard, int32_t{ 2 });
+    (void)inv.invoke_void(N::PED::SET_PED_ACCURACY, guard, int32_t{ 70 });
+    (void)inv.invoke_void(N::PED::SET_PED_KEEP_TASK, guard, true);
+}
+
+// Recruited pedestrians are let go (they walk off and the game cleans them up), never deleted.
+void Sandbox::DismissBodyguards(const vise_host_api_v1* host) noexcept {
+    const vise::game::NativeInvoker inv(host);
+    size_t n = 0;
+    for (const vise::NativeHandle g : guards_) {
+        if (Entity(host, g).exists()) {
+            (void)vise::game::Ped(host, g).set_never_leaves_group(false);
+            (void)inv.invoke_void(N::PED::REMOVE_PED_FROM_GROUP, g);
+            (void)inv.invoke_void(N::PED::SET_PED_KEEP_TASK, g, false);
+            ++n;
+        }
+    }
+    guards_.clear();
+    LogF(host, "bodyguards: dismissed %zu", n);
+    snap_.status = n > 0 ? Fmt("Dismissed %.0f bodyguard(s)", static_cast<double>(n)) : "No bodyguards to dismiss";
+}
+
+// Once a second: drop guards that are gone, keep the rest friendly and in formation, stop any that flee.
+// Police / everyone ignore are re-sent while on, once when switched off.
+void Sandbox::StepBodyguards(const vise_host_api_v1* host, const SandboxToggles& t, float dt) noexcept {
+    const Player player = Player::local(host);
+    if (t.policeIgnore || applied_.policeIgnore) {
+        (void)player.set_police_ignore(t.policeIgnore);
+    }
+    if (t.everyoneIgnore || applied_.everyoneIgnore) {
+        (void)player.set_everyone_ignore(t.everyoneIgnore);
+    }
+    if (guards_.empty() || (guardSec_ += dt) < 1.0f) {
+        return;
+    }
+    guardSec_ = 0.0f;
+    const vise::game::NativeInvoker inv(host);
+    std::erase_if(guards_, [host](vise::NativeHandle g) {
+        const Entity e(host, g);
+        return !e.exists() || e.is_entity_dead();
+    });
+    const uint32_t rel = ped_.valid() ? inv.call<uint32_t>(N::PED::GET_PED_RELATIONSHIP_GROUP_HASH, ped_) : 0u;
+    const vise::NativeHandle group = vise::game::Ped(host, ped_).get_ped_group_index();
+    if (group.valid() && t.guardFormation != applied_.guardFormation) {
+        (void)inv.invoke_void(N::PED::SET_GROUP_FORMATION, group, static_cast<int32_t>(t.guardFormation));
+    }
+    for (const vise::NativeHandle g : guards_) {
+        if (rel != 0u) {
+            (void)inv.invoke_void(N::PED::SET_PED_RELATIONSHIP_GROUP_HASH, g, rel);
+        }
+        if (inv.call<bool>(N::PED::IS_PED_FLEEING, g)) {
+            (void)vise::game::Task(host).clear_ped_tasks_immediately(g);
+        }
+    }
+}
+
+// Save-safe cheats: screen filter, fire ammo, ghost town, chaos traffic. Nothing here (or anywhere in VImenu)
+// calls STAT_SET_CHEAT_IS_ACTIVE, the stat that turns saving off; a unit test scans the sources for it.
+void Sandbox::ApplyCheats(const vise_host_api_v1* host, const SandboxToggles& t) noexcept {
+    const vise::game::Graphics gfx(host);
+    if (t.screenFilter != applied_.screenFilter) {
+        const ScreenFilter& f = kScreenFilters[t.screenFilter];
+        const bool ok = f.modifier ? gfx.set_timecycle_modifier(std::string_view(f.modifier))
+                                   : gfx.clear_timecycle_modifier();
+        LogF(host, "cheats: screen filter %s %s", f.name, ok ? "applied" : "refused");
+    }
+    if (t.fireAmmo != applied_.fireAmmo) {
+        (void)Player::local(host).set_fire_ammo_cheat(t.fireAmmo);
+    }
+    const vise::game::Population pop(host);
+    if (t.ghostTown) {
+        (void)pop.apply_ghost_town_this_frame();
+    } else if (t.chaosTraffic) {
+        (void)pop.apply_chaos_traffic_this_frame();
+    } else if (applied_.chaosTraffic && t.trafficDensity <= 1.001f) {
+        (void)pop.set_vehicle_density_cap(1.0f);  // chaos raised the persistent cap
     }
 }
 
@@ -858,7 +1054,9 @@ void Sandbox::Run(const vise_host_api_v1* host, uintptr_t imageBase, const Sandb
     const bool needsVehicle = cmd.type == SandboxCmd::RepairVehicle || cmd.type == SandboxCmd::WashVehicle ||
                               cmd.type == SandboxCmd::FlipVehicle || (reachesLastSpawned && !anyVehicle.valid());
     const bool worldOnly = cmd.type == SandboxCmd::SetWeather || cmd.type == SandboxCmd::SetClock ||
-                           cmd.type == SandboxCmd::DeleteSpawned || cmd.type == SandboxCmd::ResetStuck;
+                           cmd.type == SandboxCmd::DeleteSpawned || cmd.type == SandboxCmd::ResetStuck ||
+                           cmd.type == SandboxCmd::LightningStrike || cmd.type == SandboxCmd::PendingOpcode ||
+                           cmd.type == SandboxCmd::DismissBodyguards || cmd.type == SandboxCmd::ScanOutfits;
     if (!ped_.valid() && !worldOnly) {
         snap_.status = "Player not available yet";
         return;
@@ -1008,6 +1206,42 @@ void Sandbox::Run(const vise_host_api_v1* host, uintptr_t imageBase, const Sandb
             break;
         case SandboxCmd::StripTrackers:
             StripTrackers(host, anyVehicle);
+            break;
+        case SandboxCmd::SwitchProtagonist:
+            SwitchProtagonist(host);
+            break;
+        case SandboxCmd::ScanOutfits:
+            outfits_ = rage::mem::EnumerateOutfitPresets(imageBase, 512u);
+            snap_.outfitApplied = -1;
+            LogF(host, "wardrobe: %zu loaded outfit preset(s) found", outfits_.size());
+            snap_.status = outfits_.empty() ? "No outfit presets could be read in this game build"
+                                            : Fmt("%.0f outfit presets found", static_cast<double>(outfits_.size()));
+            break;
+        case SandboxCmd::ApplyOutfit:
+            ApplyOutfit(host, cmd.a);
+            break;
+        case SandboxCmd::CleanOutfit: {
+            const vise::game::NativeInvoker inv(host);
+            const bool dirt = inv.invoke_void(N::PED::_SET_OUTFIT_DIRT_LEVEL, ped_, 0.0f);
+            const bool wet = inv.invoke_void(N::PED::_SET_OUTFIT_WETNESS_LEVEL, ped_, 0.0f);
+            LogF(host, "wardrobe: clean outfit (dirt %s, wetness %s)", dirt ? "ok" : "refused", wet ? "ok" : "refused");
+            snap_.status = "Outfit cleaned";
+            break;
+        }
+        case SandboxCmd::RecruitBodyguard:
+            RecruitBodyguard(host, imageBase, applied_.guardWeapon);
+            break;
+        case SandboxCmd::DismissBodyguards:
+            DismissBodyguards(host);
+            break;
+        case SandboxCmd::LightningStrike:
+            snap_.status = World(host).force_lightning() ? "Lightning!" : "The game refused the lightning flash";
+            break;
+        case SandboxCmd::PendingOpcode:
+            LogF(host, "pending: \"%s\" needs an opcode or data that is not in the VImenu / VISE headers yet; "
+                       "nothing was sent to the game",
+                 cmd.text.c_str());
+            snap_.status = cmd.text + ": " + kPendingLabel + ", nothing was sent";
             break;
     }
 }

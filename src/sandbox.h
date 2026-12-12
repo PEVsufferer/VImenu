@@ -45,6 +45,16 @@ struct SandboxToggles {
     bool carFlight = false;       // vehicle_flight_override: fly the vehicle the player sits in
     int flightPreset = 0;         // index into kFlightPresets
     bool autoHotwire = false;     // unlock + no keys + engine on for any vehicle the player starts to enter
+    // Bodyguards
+    int guardFormation = 0;       // index into kGuardFormations
+    int guardWeapon = 0;          // index into kWeaponCatalog, given to each recruit
+    bool policeIgnore = false;    // SET_POLICE_IGNORE_PLAYER
+    bool everyoneIgnore = false;  // SET_EVERYONE_IGNORE_PLAYER
+    // Save-safe cheats: none of these touches the game's cheat-used stat.
+    int screenFilter = 0;         // index into kScreenFilters (0 = none)
+    bool fireAmmo = false;
+    bool ghostTown = false;       // no traffic, no pedestrians
+    bool chaosTraffic = false;    // 3x traffic and crowds
 };
 
 inline constexpr float kTimeScaleMin = 0.1f;
@@ -116,7 +126,40 @@ enum class SandboxCmd : uint8_t {
     UnlockVehicle,     // current (or last spawned) vehicle
     HotwireVehicle,
     StripTrackers,
+    SwitchProtagonist,  // to the partner character, when the game says it is ready
+    ScanOutfits,        // reads the loaded outfit presets
+    ApplyOutfit,        // a: index into the scanned presets, -1 = random
+    CleanOutfit,        // dirt and wetness to 0
+    RecruitBodyguard,   // nearest living pedestrian within kRecruitRadius joins the player's group
+    DismissBodyguards,
+    LightningStrike,
+    PendingOpcode,      // text: the feature. A safe no-op: logs that its opcode is not in the VISE headers yet
 };
+
+inline constexpr size_t kMaxBodyguards = 6;
+inline constexpr float kRecruitRadius = 40.0f;  // metres
+inline constexpr const char* kGuardFormations[] = { "Formation 1", "Formation 2", "Formation 3", "Formation 4",
+                                                    "Formation 5" };  // SET_GROUP_FORMATION 0..4
+
+struct ScreenFilter {
+    const char* name;
+    const char* modifier;  // timecycle modifier, applied by its JOAAT hash; null = none
+};
+
+// Timecycle modifiers listed by letilav0/VISE (plugins/vise-menu, MIT License).
+inline constexpr ScreenFilter kScreenFilters[] = {
+    { "None", nullptr },
+    { "Underwater Tint", "uw_tc_mod" },
+    { "Deep Underwater", "underwater" },
+    { "Photo Mode", "PhotoMode" },
+    { "Binoculars", "Binoculars" },
+    { "Drunk Haze", "drunk" },
+    { "Low Health", "player_healthlow" },
+    { "Damage Flash", "damage" },
+};
+
+// Features whose opcodes or data are not in the VImenu / VISE headers yet. Their rows send PendingOpcode.
+inline constexpr const char* kPendingLabel = "[Pending VISE Opcode]";
 
 // Anti-crash sanitizer: a model name may only hold letters, digits and '_' (1-63 characters), so nothing else
 // is ever hashed and sent to the engine. Pure.
@@ -170,6 +213,9 @@ struct SandboxSnapshot {
     bool waypointActive = false;
     bool busy = false;  // spawn or teleport still running
     int trackedSpawns = 0;
+    int bodyguards = 0;
+    int outfitCount = 0;     // loaded outfit presets found by the last scan
+    int outfitApplied = -1;  // index of the preset applied last
     float waypointPos[3]{};  // valid while waypointActive
     float pos[3]{};
     float headingDeg = 0.0f;
@@ -306,6 +352,13 @@ private:
     void UnlockAndHotwire(const vise_host_api_v1* host, vise::NativeHandle veh, const char* why) noexcept;
     void StripTrackers(const vise_host_api_v1* host, vise::NativeHandle veh) noexcept;
     void ResetStuck(const vise_host_api_v1* host, bool automatic) noexcept;
+    void SwitchProtagonist(const vise_host_api_v1* host) noexcept;
+    void ApplyOutfit(const vise_host_api_v1* host, int32_t idx) noexcept;
+    void RecruitBodyguard(const vise_host_api_v1* host, uintptr_t imageBase, int32_t weapon) noexcept;
+    void ConfigureGuard(const vise_host_api_v1* host, vise::NativeHandle guard) noexcept;
+    void DismissBodyguards(const vise_host_api_v1* host) noexcept;
+    void StepBodyguards(const vise_host_api_v1* host, const SandboxToggles& t, float dt) noexcept;
+    void ApplyCheats(const vise_host_api_v1* host, const SandboxToggles& t) noexcept;
     void StepCleanup(const vise_host_api_v1* host, uintptr_t imageBase, float dt) noexcept;
     void ApplyWeather(const vise_host_api_v1* host, int32_t idx, bool lock, const char* why) noexcept;
     void StepWeatherClock(const vise_host_api_v1* host, const SandboxToggles& t, float dt) noexcept;
@@ -355,6 +408,11 @@ private:
         float pollSec = 0.0f;
         rage::mem::VehiclePoolSnapshot before;
     };
+
+    std::vector<vise::NativeHandle> guards_;  // recruited bodyguards
+    float guardSec_ = 0.0f;
+    std::vector<uint32_t> outfits_;           // loaded outfit preset hashes
+    uint32_t outfitRng_ = 0x9E3779B9u;
 
     SpawnTracker spawned_;
     std::vector<vise::NativeHandle> deleteQueue_;

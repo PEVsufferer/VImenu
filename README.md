@@ -16,6 +16,10 @@
 | **World & Time** | Weather, lock weather, time of day, freeze clock, slow motion (0.1×–1.0×), traffic and pedestrian density (0×–2×), clear area (100 m) |
 | **Teleport Manager** | Map waypoint or 13 built-in landmarks (snapped to the ground or water surface), nudge forward / up 5 m, saved and named locations and map-waypoint bookmarks (`VImenuWaypoints.ini`) |
 | **Currency / ATM** | Adds a fixed amount to the active character's cash: $10,000, $100,000, $1,000,000 or $10,000,000, capped at $999,999,999 |
+| **Wardrobe & Swap** | Switch protagonist (when the partner is nearby and ready), scan and wear the game's loaded outfit presets (pick or random), clean outfit |
+| **Bodyguards** | Recruit the nearest pedestrian (up to 6) into your group and relationship group with a chosen weapon, five formations, police ignore / everyone ignores you, dismiss all |
+| **Story Cheats** | Screen filters, explosive and fire ammo, ghost town, chaos traffic, lightning strike. None of them sets the game's cheat-used stat, so saving stays on |
+| **Collectibles** | Rows only, marked `[Pending VISE Opcode]`: the pickup models and target stats are not in the VISE headers yet, so selecting them logs and sends nothing |
 | **Settings & Bindings** | Live key rebinding, controller combo, theme presets and RGB accents, overlay scale / opacity / rows / position, startup defaults, noclip speed and sprint cap, active runtime. Stored in `VImenu.ini` |
 
 Mouse, keyboard and XInput controllers are all supported.

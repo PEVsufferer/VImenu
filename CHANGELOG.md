@@ -12,6 +12,10 @@
 - **Anti-crash sanitizer**: model names are checked (letters, digits, `_`, 1-63 characters) before anything is hashed. VImenu keeps at most 8 spawned vehicles and deletes the oldest, two deletions per tick. A vehicle created after its spawn timed out is found and deleted. **Reset Stuck State** cancels everything pending and frees the player, and a 40 s watchdog resets pending work that never finishes.
 - **Bookmark Map Waypoint** saves the map marker as a location. Waypoint teleports probe the ground from 1,000 m down in more steps.
 - **Force Unlock**, **Hotwire**, **Strip GPS Trackers** (Standard / Advanced) and an **Auto Unlock & Hotwire** toggle on the Vehicle page.
+- **Wardrobe & Swap** page: Switch Protagonist (`_CHANGE_PLAYER_TO_PED`, only when the game reports the partner ready), loaded outfit presets (read-only scan, then `_SET_PRESET_OUTFIT_FOR_PED`, pick or random) and Clean Outfit.
+- **Bodyguards** page: recruit the nearest pedestrian (ped-pool scan, at most 6) into the player's group and relationship group, with combat attributes, a chosen weapon and five formations. Also Police Ignore Me, Everyone Ignores Me, and Dismiss All, which lets bodyguards go instead of deleting them.
+- **Story Cheats** page: screen filters (timecycle modifiers), explosive and fire ammo, Ghost Town, Chaos Traffic and Lightning Strike. A unit test keeps the native that marks the save as cheated out of the sources.
+- Rows marked `[Pending VISE Opcode]` are safe no-ops that only log. They cover features whose opcodes or data are not in the VISE headers yet: animal and pedestrian ped swap, single clothing pieces, spawning new bodyguards, explosive melee, collectible pull and the target radar.
 - **Car Flight** on the Vehicle page with Normal, Fast and Supersonic speeds: W / S or left stick thrust, A / D turn, Num 8 / Num 5 or right stick pitch, Space / RT up, Shift / LT down.
 - **Currency / ATM** page with four fixed amounts. The balance before and after is shown and logged.
 

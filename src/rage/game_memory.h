@@ -83,4 +83,16 @@ std::vector<PaintItem> EnumeratePaints(const vise_host_api_v1* host, uintptr_t i
 // Closest paint to (r, g, b), preferring `slotHash`; 0 when `items` is empty. Pure.
 uint32_t ClosestPaint(const std::vector<PaintItem>& items, uint8_t r, uint8_t g, uint8_t b, uint32_t slotHash) noexcept;
 
+struct NearbyPed {
+    vise::NativeHandle handle{};
+    uint64_t model = 0u;   // MM3-64 model hash (0 when unreadable)
+    float distance = 0.0f;
+};
+// Live peds other than `player` within maxDist of pos, nearest first, at most maxResults. Reads the ped pool
+// (pool scan adapted from letilav0/VISE, MIT License); empty when it cannot be read.
+std::vector<NearbyPed> FindNearbyPeds(const vise_host_api_v1* host, uintptr_t imageBase, vise::NativeHandle player,
+                                      vise::Vec3 pos, float maxDist, size_t maxResults) noexcept;
+// Preset outfit hashes the outfit manager has loaded, ascending, at most maxEntries; empty when unreadable.
+std::vector<uint32_t> EnumerateOutfitPresets(uintptr_t imageBase, size_t maxEntries) noexcept;
+
 } // namespace vc::rage::mem

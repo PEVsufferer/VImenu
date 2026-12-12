@@ -34,6 +34,9 @@ constexpr uintptr_t kRvaLocalPlayerInventory = 0x02EDE700u;
 constexpr uintptr_t kRvaItemDefLookup = 0x03338D40u;
 constexpr uintptr_t kRvaInventoryForEach = 0x02EB7360u;
 constexpr uintptr_t kRvaInventoryFindFirst = 0x02EB7310u;
+constexpr uintptr_t kRvaPedPoolPtr = 0x0ABB6918u;
+constexpr uintptr_t kRvaPresetOutfitGroupCount = 0x0AB567B8u;  // outfit manager preset table (hash groups of 16)
+constexpr uintptr_t kRvaPresetOutfitGroups = 0x0AB567C0u;
 constexpr uintptr_t kInventoryItemQuantity = 0x18u;   // i64
 constexpr uint32_t kTraitPaint = 0x03u;
 constexpr uintptr_t kMaxUserAddress = 0x00007FFFFFFEFFFFull;
@@ -490,6 +493,91 @@ uint32_t ClosestPaint(const std::vector<PaintItem>& items, uint8_t r, uint8_t g,
     };
     const uint32_t inSlot = slotHash != 0u ? search(true) : 0u;
     return inSlot != 0u ? inSlot : search(false);
+}
+
+// The ped pool marks a live slot with every mask bit set (the vehicle pool marks a free one that way).
+std::vector<NearbyPed> FindNearbyPeds(const vise_host_api_v1* host, uintptr_t imageBase, vise::NativeHandle player,
+                                      vise::Vec3 pos, float maxDist, size_t maxResults) noexcept {
+    std::vector<NearbyPed> out;
+    uintptr_t poolPtr = 0u;
+    RawPool raw{};
+    if (imageBase == 0u || maxResults == 0u || !vise::game::is_finite(pos) || !IsCode(imageBase + kRvaEntityToGuid) ||
+        !SafeRead(imageBase + kRvaPedPoolPtr, poolPtr) || poolPtr < 0x10000u || !SafeRead(poolPtr, raw) ||
+        raw.storage < 0x10000u || raw.slots < 0x10000u || raw.stride < 0x40u || raw.stride > 0x4000u ||
+        raw.capacity == 0u || raw.capacity > 16384u || raw.mask == 0u) {
+        return out;
+    }
+    try {
+        std::vector<uint32_t> states(raw.capacity);
+        if (!SafeReadBytes(raw.slots, states.data(), states.size() * sizeof(uint32_t))) {
+            return out;
+        }
+        for (size_t i = 0; i < states.size(); ++i) {
+            if ((states[i] & raw.mask) != raw.mask) {
+                continue;
+            }
+            const uintptr_t entity = raw.storage + i * raw.stride;
+            alignas(16) vise::NativeHandle guid{};
+            if (!SehEntityToGuid(imageBase, entity, &guid) || !GuidSane(guid) ||
+                (guid.lo == player.lo && guid.hi == player.hi)) {
+                continue;
+            }
+            const vise::game::Entity ent(host, guid);
+            if (!ent.exists() || ent.is_entity_dead()) {
+                continue;
+            }
+            const vise::Vec3 p = ent.coords(true);
+            const float d = std::hypot(p.x - pos.x, p.y - pos.y, p.z - pos.z);
+            if (!vise::game::is_finite(p) || !std::isfinite(d) || d > maxDist) {
+                continue;
+            }
+            uintptr_t archetype = 0u;
+            uint64_t model = 0u;
+            if (SafeRead(entity + 0x20u, archetype) && archetype >= 0x10000u) {
+                (void)SafeRead(archetype + 0x60u, model);
+            }
+            out.push_back({ guid, model, d });
+        }
+        std::sort(out.begin(), out.end(), [](const NearbyPed& a, const NearbyPed& b) { return a.distance < b.distance; });
+        if (out.size() > maxResults) {
+            out.resize(maxResults);
+        }
+    } catch (...) {
+        out.clear();
+    }
+    return out;
+}
+
+// Read only: groups of 16 hash slots, a control byte below 0x80 marks a used slot.
+std::vector<uint32_t> EnumerateOutfitPresets(uintptr_t imageBase, size_t maxEntries) noexcept {
+    std::vector<uint32_t> out;
+    uint32_t groupCount = 0u;
+    uintptr_t groups = 0u;
+    if (imageBase == 0u || maxEntries == 0u || !SafeRead(imageBase + kRvaPresetOutfitGroupCount, groupCount) ||
+        groupCount == 0u || groupCount > 65536u || !SafeRead(imageBase + kRvaPresetOutfitGroups, groups) ||
+        groups < 0x10000u) {
+        return out;
+    }
+    try {
+        for (uint32_t g = 0u; g < groupCount && out.size() < maxEntries; ++g) {
+            const uintptr_t grp = groups + static_cast<uintptr_t>(g) * 0x210u;
+            uint8_t ctrl[16]{};
+            if (!SafeReadBytes(grp, ctrl, sizeof(ctrl))) {
+                break;
+            }
+            for (size_t slot = 0u; slot < 16u && out.size() < maxEntries; ++slot) {
+                uint32_t hash = 0u;
+                if (ctrl[slot] < 0x80u && SafeRead(grp + 0x10u + slot * 0x20u, hash) && hash != 0u &&
+                    std::find(out.begin(), out.end(), hash) == out.end()) {
+                    out.push_back(hash);
+                }
+            }
+        }
+        std::sort(out.begin(), out.end());
+    } catch (...) {
+        out.clear();
+    }
+    return out;
 }
 
 } // namespace vc::rage::mem

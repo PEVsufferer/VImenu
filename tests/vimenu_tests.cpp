@@ -352,6 +352,16 @@ struct MockWorld {
     bool neverUnlocks = true;
     bool engineOn = false;
     int tasksCleared = 0;
+    // Protagonist, ignore flags, screen filter.
+    bool partnerReady = true;
+    bool swapAccepted = true;
+    int swaps = 0;
+    bool policeIgnore = false;
+    bool everyoneIgnore = false;
+    uint32_t timecycle = 0u;
+    int timecycleClears = 0;
+    bool fireAmmo = false;
+    int nativeCalls = 0;
     // Sprint / super jump.
     bool jumping = false;
     float moveRate = 1.0f;
@@ -419,6 +429,7 @@ vise_status_t VISE_CALL MockInvokeNative(void* user, uint64_t hash, vise_native_
         return VISE_ERR_INVALID_ARG;
     }
     ctx->return_count = 0u;
+    ++m->nativeCalls;
 
     namespace N = vise::natives;
     const vise::NativeHandle h{ ctx->args[0], ctx->args[1] };
@@ -701,6 +712,37 @@ vise_status_t VISE_CALL MockInvokeNative(void* user, uint64_t hash, vise_native_
             return VISE_OK;
         case N::VEHICLE::SET_VEHICLE_ENGINE_ON:
             m->engineOn = ctx->args[2] != 0u;
+            return VISE_OK;
+        case N::PLAYER::_GET_PLAYER_CHARACTER_SWAP_ACTIVE:
+            ReturnBool(ctx, false);
+            return VISE_OK;
+        case N::PLAYER::_GET_PARTNER_PED:
+            ctx->return_count = 2u;
+            ctx->returns[0] = m->otherPed.lo;
+            ctx->returns[1] = m->otherPed.hi;
+            return VISE_OK;
+        case N::PLAYER::_IS_PROTAGONIST_PED_READY_FOR_SWITCH:
+            ReturnBool(ctx, m->partnerReady);
+            return VISE_OK;
+        case N::PLAYER::_CHANGE_PLAYER_TO_PED:
+            ++m->swaps;
+            ReturnBool(ctx, m->swapAccepted && ctx->args[1] == m->otherPed.lo);
+            return VISE_OK;
+        case N::PLAYER::SET_POLICE_IGNORE_PLAYER:
+            m->policeIgnore = ctx->args[2] != 0u;
+            return VISE_OK;
+        case N::PLAYER::SET_EVERYONE_IGNORE_PLAYER:
+            m->everyoneIgnore = ctx->args[2] != 0u;
+            return VISE_OK;
+        case N::GRAPHICS::_SET_TIMECYCLE_MODIFIER_BY_HASH:
+            m->timecycle = static_cast<uint32_t>(ctx->args[0]);
+            return VISE_OK;
+        case N::GRAPHICS::CLEAR_TIMECYCLE_MODIFIER:
+            m->timecycle = 0u;
+            ++m->timecycleClears;
+            return VISE_OK;
+        case N::PLAYER::_SET_FORCE_PLAYER_CHEAT_FLAG:
+            m->fireAmmo = ctx->args[1] != 0u;
             return VISE_OK;
         case N::TASK::CLEAR_PED_TASKS_IMMEDIATELY:
             ++m->tasksCleared;
@@ -2691,6 +2733,122 @@ void TestBookmarks() {
     std::filesystem::remove_all(dir);
 }
 
+void TestWardrobeGuardsCheats() {
+    // Protagonist switch: only to a partner that exists and is ready; the game's answer is reported.
+    {
+        MockWorld world{};
+        const vise_host_api_v1 host = MakeMockHost(world);
+        vc::Sandbox sb;
+        sb.Tick(&host, 0u, {}, { Cmd(vc::SandboxCmd::SwitchProtagonist) }, 0.016f);
+        CHECK(world.swaps == 0 && sb.Snapshot().status == "The other protagonist is not spawned nearby");
+        world.otherPed = { 0xEEE555ULL, 0xFFF666ULL };
+        world.partnerReady = false;
+        sb.Tick(&host, 0u, {}, { Cmd(vc::SandboxCmd::SwitchProtagonist) }, 0.016f);
+        CHECK(world.swaps == 0 && sb.Snapshot().status.find("not ready") != std::string::npos);
+        world.partnerReady = true;
+        sb.Tick(&host, 0u, {}, { Cmd(vc::SandboxCmd::SwitchProtagonist) }, 0.016f);
+        CHECK(world.swaps == 1 && sb.Snapshot().status == "Switched protagonist");
+        world.swapAccepted = false;
+        sb.Tick(&host, 0u, {}, { Cmd(vc::SandboxCmd::SwitchProtagonist) }, 0.016f);
+        CHECK(world.swaps == 2 && sb.Snapshot().status == "The game declined the switch");
+        CHECK(world.log.find("protagonist: switch from") != std::string::npos);
+    }
+
+    // Outfits and bodyguards need the game image; without it they say so and send nothing harmful.
+    {
+        MockWorld world{};
+        const vise_host_api_v1 host = MakeMockHost(world);
+        vc::Sandbox sb;
+        vc::SandboxCommand apply = Cmd(vc::SandboxCmd::ApplyOutfit);
+        apply.a = 3;
+        sb.Tick(&host, 0u, {}, { apply }, 0.016f);
+        CHECK(sb.Snapshot().status == "Scan the outfit presets first");
+        sb.Tick(&host, 0u, {}, { Cmd(vc::SandboxCmd::ScanOutfits) }, 0.016f);
+        CHECK(sb.Snapshot().outfitCount == 0 && sb.Snapshot().status.find("No outfit presets") == 0);
+        sb.Tick(&host, 0u, {}, { Cmd(vc::SandboxCmd::RecruitBodyguard) }, 0.016f);
+        CHECK(sb.Snapshot().bodyguards == 0 && sb.Snapshot().status.find("needs the game image") != std::string::npos);
+        sb.Tick(&host, 0u, {}, { Cmd(vc::SandboxCmd::DismissBodyguards) }, 0.016f);
+        CHECK(sb.Snapshot().status == "No bodyguards to dismiss");
+    }
+
+    // Ignore toggles are held while on and released once.
+    {
+        MockWorld world{};
+        const vise_host_api_v1 host = MakeMockHost(world);
+        vc::Sandbox sb;
+        vc::SandboxToggles t{};
+        t.policeIgnore = true;
+        t.everyoneIgnore = true;
+        sb.Tick(&host, 0u, t, {}, 0.016f);
+        CHECK(world.policeIgnore && world.everyoneIgnore);
+        t.policeIgnore = false;
+        t.everyoneIgnore = false;
+        sb.Tick(&host, 0u, t, {}, 0.016f);
+        CHECK(!world.policeIgnore && !world.everyoneIgnore);
+    }
+
+    // Screen filter by modifier hash, None clears; fire ammo; ghost town empties the streets every tick.
+    {
+        MockWorld world{};
+        const vise_host_api_v1 host = MakeMockHost(world);
+        vc::Sandbox sb;
+        vc::SandboxToggles t{};
+        t.screenFilter = 5;  // Drunk Haze
+        t.fireAmmo = true;
+        t.ghostTown = true;
+        sb.Tick(&host, 0u, t, {}, 0.016f);
+        CHECK(world.timecycle == vise::game::joaat32("drunk") && world.fireAmmo);
+        CHECK(world.pedDensity == 0.0f && world.vehDensity == 0.0f);
+        t.screenFilter = 0;
+        t.fireAmmo = false;
+        sb.Tick(&host, 0u, t, {}, 0.016f);
+        CHECK(world.timecycle == 0u && world.timecycleClears == 1 && !world.fireAmmo);
+        t.screenFilter = 999;  // clamped to the last filter
+        vc::ClampToggles(t);
+        CHECK(t.screenFilter == static_cast<int>(std::size(vc::kScreenFilters)) - 1);
+    }
+
+    // A pending feature is a no-op: a log line and a status, no native call.
+    {
+        MockWorld world{};
+        const vise_host_api_v1 host = MakeMockHost(world);
+        vc::Sandbox sb;
+        sb.Tick(&host, 0u, {}, {}, 0.016f);
+        const int before = world.nativeCalls;
+        sb.Tick(&host, 0u, {}, {}, 0.016f);
+        const int perTick = world.nativeCalls - before;
+        vc::SandboxCommand p = Cmd(vc::SandboxCmd::PendingOpcode);
+        p.text = "Pull Flamingos to Me";
+        const int start = world.nativeCalls;
+        sb.Tick(&host, 0u, {}, { p }, 0.016f);
+        CHECK(world.nativeCalls - start == perTick);
+        CHECK(sb.Snapshot().status == "Pull Flamingos to Me: [Pending VISE Opcode], nothing was sent");
+        CHECK(world.log.find("pending: \"Pull Flamingos to Me\"") != std::string::npos);
+    }
+}
+
+// Save-safe: nothing in the sources calls the native that marks the save as cheated.
+void TestSaveSafe() {
+    std::vector<std::filesystem::path> files;
+    for (const auto& e : std::filesystem::recursive_directory_iterator(std::filesystem::path(VIMENU_SOURCE_DIR) / "src")) {
+        if (e.is_regular_file()) {
+            files.push_back(e.path());
+        }
+    }
+    CHECK(files.size() > 10);
+    for (const auto& f : files) {
+        std::ifstream in(f, std::ios::binary);
+        const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        const bool calls = text.find("::STAT_SET_CHEAT_IS_ACTIVE") != std::string::npos ||
+                           text.find("FB5814D79144F589") != std::string::npos ||
+                           text.find("fb5814d79144f589") != std::string::npos;
+        if (calls) {
+            std::printf("save-safe: %s references the cheat stat native\n", f.string().c_str());
+        }
+        CHECK(!calls);
+    }
+}
+
 int main() {
     TestRuntimeDetection();
     TestKeyNames();
@@ -2716,6 +2874,8 @@ int main() {
     TestQuickSearch();
     TestSanitizer();
     TestVehicleTrackerHotwire();
+    TestWardrobeGuardsCheats();
+    TestSaveSafe();
     TestConfig();
     std::printf("%d/%d checks passed\n", g_checks - g_failures, g_checks);
     return g_failures;

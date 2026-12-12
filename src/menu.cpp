@@ -24,10 +24,12 @@ namespace vc::Menu {
 namespace {
 
 // Main menu, then one drill-down page per category.
-enum Page : int { kMain = -1, kPlayer = 0, kVehicle, kWeapons, kWorld, kTeleport, kCurrency, kSettings,
-                  kPageCount };
-constexpr const char* kPageNames[kPageCount] = { "PLAYER OPTIONS", "VEHICLE SPAWNER", "WEAPON LOADOUT", "WORLD & TIME",
-                                                 "TELEPORT MANAGER", "CURRENCY / ATM", "SETTINGS & BINDINGS" };
+enum Page : int { kMain = -1, kPlayer = 0, kVehicle, kWeapons, kWorld, kTeleport, kCurrency, kWardrobe, kBodyguards,
+                  kCheats, kCollectibles, kSettings, kPageCount };
+constexpr const char* kPageNames[kPageCount] = { "PLAYER OPTIONS",   "VEHICLE SPAWNER",   "WEAPON LOADOUT",
+                                                 "WORLD & TIME",     "TELEPORT MANAGER",  "CURRENCY / ATM",
+                                                 "WARDROBE & SWAP",  "BODYGUARDS",        "STORY CHEATS",
+                                                 "COLLECTIBLES",     "SETTINGS & BINDINGS" };
 
 enum class Badge { None, On, Off, Chevron, Action };
 
@@ -83,6 +85,7 @@ int g_vehModel = 0;
 int g_weaponIdx = 0;
 int g_targeting = 0;
 int g_landmark = 0;
+int g_outfit = 0;
 int g_scroll[kPageCount + 1]{};  // first visible row per page (index 0 = main menu)
 bool g_searchOpen = false;       // Quick-Search (F3 / Y) replaces the page with fuzzy results
 bool g_searchFocus = false;      // give the search box the keyboard on the next frame
@@ -212,6 +215,12 @@ RowDef Action(std::string label, std::string pill, std::string desc, std::functi
         }
     };
     return r;
+}
+
+// A feature whose opcode is not in the VImenu / VISE headers yet: the row is there, selecting it only logs.
+RowDef Pending(std::string label, const char* what) {
+    std::string desc = std::string(kPendingLabel) + " " + what + " Nothing is sent to the game yet.";
+    return Action(label, "PENDING", std::move(desc), [label] { Send(SandboxCmd::PendingOpcode, 0, 0, label); });
 }
 
 RowDef Value(std::string label, std::string value, std::string desc, std::function<void(const RowInput&)> act) {
@@ -654,6 +663,72 @@ std::vector<RowDef> BuildRows(SandboxToggles& t, const SandboxSnapshot& snap) {
             }
             break;
         }
+        case kWardrobe: {
+            rows.push_back(Action("Switch Protagonist", "SWITCH",
+                                  "Switches to the other protagonist when the game reports them nearby and ready.",
+                                  [] { Send(SandboxCmd::SwitchProtagonist); }));
+            rows.push_back(Action("Scan Outfit Presets", snap.outfitCount > 0 ? std::to_string(snap.outfitCount) : "SCAN",
+                                  "Reads the outfit presets the game has loaded, for the rows below.",
+                                  [] { Send(SandboxCmd::ScanOutfits); }));
+            const int outfits = std::max(1, snap.outfitCount);
+            g_outfit = std::clamp(g_outfit, 0, outfits - 1);
+            const std::string pick = snap.outfitCount > 0
+                                         ? std::to_string(g_outfit + 1) + " / " + std::to_string(snap.outfitCount)
+                                         : std::string("scan first");
+            rows.push_back(Stepper("Outfit Preset", pick, "Left/Right picks a loaded preset, A puts it on.", g_outfit,
+                                   outfits, nullptr, [] { Send(SandboxCmd::ApplyOutfit, g_outfit); }));
+            rows.push_back(Action("Random Outfit", "WEAR", "Puts on a random loaded preset.",
+                                  [] { Send(SandboxCmd::ApplyOutfit, -1); }));
+            rows.push_back(Action("Clean Outfit", "RUN", "Removes dirt and wetness from the clothes.",
+                                  [] { Send(SandboxCmd::CleanOutfit); }));
+            rows.push_back(Pending("Become an Animal", "Ped swap needs the async ped-create opcode."));
+            rows.push_back(Pending("Become a Pedestrian", "Ped swap needs the async ped-create opcode."));
+            rows.push_back(Pending("Clothing Pieces", "Single clothing items need the wardrobe inventory opcodes."));
+            break;
+        }
+        case kBodyguards:
+            rows.push_back(Action("Recruit Nearest Pedestrian",
+                                  std::to_string(snap.bodyguards) + " / " + std::to_string(kMaxBodyguards),
+                                  "The nearest pedestrian within 40 m joins you: your group, your relationship group "
+                                  "(never hostile to you), armed with the weapon below.",
+                                  [] { Send(SandboxCmd::RecruitBodyguard); }));
+            rows.push_back(Stepper("Formation", kGuardFormations[t.guardFormation],
+                                   "Left/Right changes how your bodyguards follow you.", t.guardFormation,
+                                   static_cast<int>(std::size(kGuardFormations))));
+            rows.push_back(Stepper("Bodyguard Weapon", kWeaponCatalog[t.guardWeapon].name,
+                                   "Left/Right picks the weapon each new recruit gets.", t.guardWeapon,
+                                   static_cast<int>(std::size(kWeaponCatalog))));
+            rows.push_back(Toggle("Police Ignore Me", t.policeIgnore, "The police take no notice of you."));
+            rows.push_back(Toggle("Everyone Ignores Me", t.everyoneIgnore, "Nobody reacts to you."));
+            rows.push_back(Action("Dismiss All Bodyguards", "CLEAR", "Lets every bodyguard go.",
+                                  [] { Send(SandboxCmd::DismissBodyguards); }));
+            rows.push_back(Pending("Spawn Bodyguard by Model", "New peds need the async ped-create opcode."));
+            break;
+        case kCheats:
+            rows.push_back(Stepper("Screen Filter", kScreenFilters[t.screenFilter].name,
+                                   "Left/Right picks a screen filter (timecycle modifier). None clears it.",
+                                   t.screenFilter, static_cast<int>(std::size(kScreenFilters))));
+            rows.push_back(Toggle("Explosive Ammo", t.explosiveAmmo, "Your bullets explode on impact."));
+            rows.push_back(Toggle("Fire Ammo", t.fireAmmo, "Your bullets set targets on fire."));
+            rows.push_back(Pending("Explosive Melee", "The explosive melee flag is not in the SDK headers."));
+            rows.push_back(Toggle("Ghost Town", t.ghostTown, "No traffic and no pedestrians."));
+            rows.push_back(Toggle("Chaos Traffic", t.chaosTraffic, "Three times the traffic and crowds."));
+            rows.push_back(Action("Lightning Strike", "RUN", "A lightning flash right now.",
+                                  [] { Send(SandboxCmd::LightningStrike); }));
+            break;
+        case kCollectibles:
+            rows.push_back(Pending("Pull Trading Cards to Me", "Collectible pickup models are not in the headers."));
+            rows.push_back(Pending("Pull Flamingos to Me", "Collectible pickup models are not in the headers."));
+            rows.push_back(Pending("Pull Watches to Me", "Collectible pickup models are not in the headers."));
+            rows.push_back(Pending("Pull Underwater Items to Me", "Collectible pickup models are not in the headers."));
+            rows.push_back(Pending("Pull Buried Treasure to Me", "Collectible pickup models are not in the headers."));
+            rows.push_back(Pending("Pull Books & Magazines to Me", "Collectible pickup models are not in the headers."));
+            rows.push_back(Pending("Radar: Street Art Targets", "Target stats and positions are not in the headers."));
+            rows.push_back(Pending("Radar: Art Pieces", "Target stats and positions are not in the headers."));
+            rows.push_back(Pending("Radar: Style Magazines", "Target stats and positions are not in the headers."));
+            rows.push_back(Pending("Radar: Playlist Posters", "Target stats and positions are not in the headers."));
+            rows.push_back(Pending("Warp to Next Target", "Target stats and positions are not in the headers."));
+            break;
         case kSettings:
             if (g_cfg) {
                 BuildSettingsRows(rows, *g_cfg);
@@ -1344,7 +1419,7 @@ void Render(bool* open, Config& config) {
             close = true;
         }
     }
-    if (g_page == kSettings || pageAtStart == kSettings) {
+    if (g_page == kSettings || pageAtStart == kSettings || g_searchOpen) {
         ApplyConfigEffects(config);  // key, pad combo and limit edits take effect immediately
     }
     toggles.sprintMax = config.sprintMax;
