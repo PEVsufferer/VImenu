@@ -77,7 +77,7 @@ add_library(VImenu SHARED
     src/vtable_indices.h
     src/vtable_check.c
     src/version.h
-    assets/vimenu_asi.rc
+    src/version.rc
 )
 
 set_target_properties(VImenu PROPERTIES

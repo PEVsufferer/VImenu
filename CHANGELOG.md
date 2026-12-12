@@ -16,6 +16,8 @@
 - **Bodyguards** page: recruit the nearest pedestrian (ped-pool scan, at most 6) into the player's group and relationship group, with combat attributes, a chosen weapon and five formations. Also Police Ignore Me, Everyone Ignores Me, and Dismiss All, which lets bodyguards go instead of deleting them.
 - **Story Cheats** page: screen filters (timecycle modifiers), explosive and fire ammo, Ghost Town, Chaos Traffic and Lightning Strike. A unit test keeps the native that marks the save as cheated out of the sources.
 - Rows marked `[Pending VISE Opcode]` are safe no-ops that only log. They cover features whose opcodes or data are not in the VISE headers yet: animal and pedestrian ped swap, single clothing pieces, spawning new bodyguards, explosive melee, collectible pull and the target radar.
+- Provenance: the DLL's version resource names PEVsufferer, the repository and GPL-3.0, and a read-only `.pevinfo` PE section holds the project, version, author, repository and license. The host log and the debugger output print the credit line at load.
+- The footer always shows `VImenu by PEVsufferer - https://github.com/PEVsufferer/VImenu`. **Show Footer Key Hints** now hides only the key legend.
 - **Car Flight** on the Vehicle page with Normal, Fast and Supersonic speeds: W / S or left stick thrust, A / D turn, Num 8 / Num 5 or right stick pitch, Space / RT up, Shift / LT down.
 - **Currency / ATM** page with four fixed amounts. The balance before and after is shown and logged.
 

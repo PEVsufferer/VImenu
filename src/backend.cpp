@@ -1,4 +1,5 @@
 #include "backend.h"
+#include "pev_identity.hpp"
 
 #include "version.h"
 
@@ -99,13 +100,17 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
         return VISE_ERR_ABI_MISMATCH;
     }
     static constexpr char kName[] = "VImenu";
+    static constexpr char kAuthor[] = "PEVsufferer";
     static constexpr char kVersion[] = VIMENU_VERSION_STRING;
     info->size = sizeof(*info);
     info->abi_major = VISE_ABI_MAJOR;
     info->abi_minor = VISE_ABI_MINOR;
     info->name = { kName, sizeof(kName) - 1 };
     info->version = { kVersion, sizeof(kVersion) - 1 };
-    info->author = { kName, sizeof(kName) - 1 };
+    info->author = { kAuthor, sizeof(kAuthor) - 1 };
+    if (host->log) {
+        host->log(host->ctx, VISE_LOG_INFO, { pev::kBanner, sizeof(pev::kBanner) - 1 });
+    }
 
     if (host->invoke_native && host->register_tick &&
         host->register_tick(host->ctx, &vc::OnViseTick, nullptr, &vc::g_viseTick) == VISE_OK) {

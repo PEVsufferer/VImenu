@@ -1,5 +1,6 @@
 #include "backend.h"
 #include "dxgi_hook.h"
+#include "pev_identity.hpp"
 
 #include <Windows.h>
 
@@ -60,6 +61,8 @@ extern "C" __declspec(dllexport) void InitializeASI() {
 
 BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID /*reserved*/) {
     if (reason == DLL_PROCESS_ATTACH) {
+        (void)pev::AnchorIdentity();
+        OutputDebugStringA(PEV_BANNER "\n");
         g_module = hModule;
         DisableThreadLibraryCalls(hModule);
         const auto bootstrap = [](LPVOID) -> DWORD {

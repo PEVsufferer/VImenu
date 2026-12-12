@@ -2,6 +2,7 @@
 
 #include "input.h"
 #include "menu_bridge.h"
+#include "pev_identity.hpp"
 #include "search.h"
 #include "version.h"
 
@@ -395,7 +396,7 @@ void BuildSettingsRows(std::vector<RowDef>& rows, Config& cfg) {
     rows.push_back(IntRow("Overlay Y Offset", cfg.offsetY, -kOffsetMax, kOffsetMax, 10, "%d px",
                           "Fine-tunes the position up / down."));
     rows.push_back(Toggle("Show Header Banner", cfg.showBanner, "Shows the VImenu banner above the list."));
-    rows.push_back(Toggle("Show Footer Key Hints", cfg.showFooter, "Shows the key hint bar under the list."));
+    rows.push_back(Toggle("Show Footer Key Hints", cfg.showFooter, "Shows the key hints in the bar under the list. The credit line stays either way."));
 
     // Startup & gameplay defaults
     RowDef startOpen = Toggle("Start Menu Open on Load", cfg.startOpen, "Opens the menu as soon as VImenu loads.");
@@ -1360,8 +1361,9 @@ void Render(bool* open, Config& config) {
     }
     ImGui::End();
 
-    // Footer prompt bar: clean dark bar below the panel wide enough to keep the full legend crisp.
-    if (config.showFooter) {
+    // Footer bar below the panel: the key legend (Show Footer Key Hints) over the credit line, which always shows.
+    {
+        const bool hints = config.showFooter;
         std::string closeHint = WideToAscii(FriendlyKeyName(config.controls.keyToggleMenu));
         if (config.controls.padChordMod != 0 && config.controls.padToggleMenu != 0) {
             closeHint += " / " + WideToAscii(FriendlyPadName(config.controls.padChordMod)) + "+" +
@@ -1376,9 +1378,13 @@ void Render(bool* open, Config& config) {
         const float arrowsW = footFontSize * (0.42f * 2.0f + 0.12f) + 2.0f * s;
         const float naturalLegendW =
             TextW(g_body, footFontSize, "[") + arrowsW + TextW(g_body, footFontSize, legend.c_str());
-        const float desiredW = std::max(panelW, naturalLegendW + counterW + footPadX * 2.0f + 22.0f * s);
+        const float creditSize = 12.0f * s;
+        const float creditGap = 3.0f * s;
+        const float desiredW =
+            std::max({ panelW, TextW(g_body, creditSize, pev::kBanner) + footPadX * 2.0f,
+                       hints ? naturalLegendW + counterW + footPadX * 2.0f + 22.0f * s : 0.0f });
         const float footW = std::min(displayW - margin * 2.0f, desiredW);
-        const float footH = footFontSize + footPadY * 2.0f;
+        const float footH = (hints ? footFontSize + creditGap : 0.0f) + creditSize + footPadY * 2.0f;
         const float footX = (config.position % 2 == 0)
                                 ? panelTop.x
                                 : std::max(margin, panelTop.x + panelW - footW);
@@ -1394,14 +1400,18 @@ void Render(bool* open, Config& config) {
             const ImVec2 f = ImGui::GetCursorScreenPos();
             fdl->AddRectFilled(f, ImVec2(f.x + footW, f.y + footH), kColFooter, 5.0f * s);
             fdl->AddRect(f, ImVec2(f.x + footW, f.y + footH), IM_COL32(255, 255, 255, 20), 5.0f * s, 0, 1.0f);
-            float lx = f.x + footPadX;
-            const float ly = f.y + (footH - legendSize) * 0.5f;
-            fdl->AddText(g_body, legendSize, ImVec2(lx, ly), kColLavender, "[");
-            lx += TextW(g_body, legendSize, "[") + 1.0f * s;
-            lx += UpDownArrows(fdl, ImVec2(lx, ly), legendSize, kColLavender) + 1.0f * s;
-            fdl->AddText(g_body, legendSize, ImVec2(lx, ly), kColLavender, legend.c_str());
-            fdl->AddText(g_body, footFontSize, ImVec2(f.x + footW - footPadX - counterW, f.y + (footH - footFontSize) * 0.5f),
-                         kColLavender, counter);
+            if (hints) {
+                float lx = f.x + footPadX;
+                const float ly = f.y + footPadY + (footFontSize - legendSize) * 0.5f;
+                fdl->AddText(g_body, legendSize, ImVec2(lx, ly), kColLavender, "[");
+                lx += TextW(g_body, legendSize, "[") + 1.0f * s;
+                lx += UpDownArrows(fdl, ImVec2(lx, ly), legendSize, kColLavender) + 1.0f * s;
+                fdl->AddText(g_body, legendSize, ImVec2(lx, ly), kColLavender, legend.c_str());
+                fdl->AddText(g_body, footFontSize, ImVec2(f.x + footW - footPadX - counterW, f.y + footPadY),
+                             kColLavender, counter);
+            }
+            fdl->AddText(g_body, creditSize,
+                         ImVec2(f.x + footPadX, f.y + footH - footPadY - creditSize), kColSlate, pev::kBanner);
             ImGui::Dummy(ImVec2(footW, footH));
         }
         ImGui::End();
