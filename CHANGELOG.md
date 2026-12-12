@@ -8,6 +8,10 @@
 - Spawn, seating, cash, teleport, paint and weapon removal each write one-line evidence logs (`VImenu ...`) to the host log.
 
 ### Added
+- **Quick-Search** (`F3` / `Y`): a fuzzy filter over every menu row plus all catalog vehicles, weapons, landmarks and saved locations. Results keep their actions.
+- **Anti-crash sanitizer**: model names are checked (letters, digits, `_`, 1-63 characters) before anything is hashed. VImenu keeps at most 8 spawned vehicles and deletes the oldest, two deletions per tick. A vehicle created after its spawn timed out is found and deleted. **Reset Stuck State** cancels everything pending and frees the player, and a 40 s watchdog resets pending work that never finishes.
+- **Bookmark Map Waypoint** saves the map marker as a location. Waypoint teleports probe the ground from 1,000 m down in more steps.
+- **Force Unlock**, **Hotwire**, **Strip GPS Trackers** (Standard / Advanced) and an **Auto Unlock & Hotwire** toggle on the Vehicle page.
 - **Car Flight** on the Vehicle page with Normal, Fast and Supersonic speeds: W / S or left stick thrust, A / D turn, Num 8 / Num 5 or right stick pitch, Space / RT up, Shift / LT down.
 - **Currency / ATM** page with four fixed amounts. The balance before and after is shown and logged.
 

@@ -10,11 +10,11 @@
 
 | Category | What it does |
 |---|---|
-| **Player Options** | God mode, clear / lock wanted level, anti-gravity, super jump, sprint speed (1×–4×), no ragdoll / seatbelt, noclip / free-fly, clean player, heal + refill armour |
-| **Vehicle Spawner** | Spawn by model name or from a browser (Super, Sports, Muscle, Bikes, Helicopters, Boats), spawn-inside and despawn-previous, repair, wash, flip upright, instant brake, vehicle god mode, engine power (1×–10×), car flight (Normal / Fast / Supersonic), eight colour presets |
+| **Player Options** | God mode, clear / lock wanted level, anti-gravity, super jump, sprint speed (1×–4×), no ragdoll / seatbelt, noclip / free-fly, clean player, heal + refill armour, reset stuck state |
+| **Vehicle Spawner** | Spawn by model name or from a browser (Super, Sports, Muscle, Bikes, Helicopters, Boats), spawn-inside and despawn-previous, repair, wash, flip upright, instant brake, vehicle god mode, engine power (1×–10×), car flight (Normal / Fast / Supersonic), eight colour presets, force unlock, hotwire, strip Standard (yellow) / Advanced (red) GPS trackers, auto unlock & hotwire, delete spawned vehicles (at most 8 kept) |
 | **Weapon Loadout** | Remove all weapons, give any of 88 weapons, targeting mode, infinite ammo, no reload, explosive ammo |
-| **World & Time** | Weather, time of day, freeze clock, slow motion (0.1×–1.0×), traffic and pedestrian density (0×–2×), clear area (100 m) |
-| **Teleport Manager** | Map waypoint or 13 built-in landmarks (snapped to the ground or water surface), nudge forward / up 5 m, saved and named locations (`VImenuWaypoints.ini`) |
+| **World & Time** | Weather, lock weather, time of day, freeze clock, slow motion (0.1×–1.0×), traffic and pedestrian density (0×–2×), clear area (100 m) |
+| **Teleport Manager** | Map waypoint or 13 built-in landmarks (snapped to the ground or water surface), nudge forward / up 5 m, saved and named locations and map-waypoint bookmarks (`VImenuWaypoints.ini`) |
 | **Currency / ATM** | Adds a fixed amount to the active character's cash: $10,000, $100,000, $1,000,000 or $10,000,000, capped at $999,999,999 |
 | **Settings & Bindings** | Live key rebinding, controller combo, theme presets and RGB accents, overlay scale / opacity / rows / position, startup defaults, noclip speed and sprint cap, active runtime. Stored in `VImenu.ini` |
 
@@ -64,6 +64,7 @@ Download `VImenu-v<version>-win64.zip` from [Releases](https://github.com/PEVsuf
 | Next / previous category | `E` / `Q`, or `Left` / `Right` / `Numpad 4` / `Numpad 6` on a toggle or action row | `RB` / `LB` |
 | Reset value / delete location | `Delete` | `X` |
 | Back, then close | `Esc`, `Backspace`, `Numpad 0`, right click | `B` |
+| Quick-Search (actions, vehicles, weapons, teleports) | `F3` | `Y` |
 
 While the menu is open, `Esc` only goes back in the menu and never reaches the game; with the menu closed it opens the game's pause menu as usual. The menu key, noclip key and controller combo can be changed in **Settings & Bindings**.
 

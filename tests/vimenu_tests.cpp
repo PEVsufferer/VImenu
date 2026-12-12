@@ -11,6 +11,7 @@
 #include "rage/script_scheduler.h"
 #include "rage/vise_sdk.h"
 #include "sandbox.h"
+#include "search.h"
 #include "waypoints.h"
 
 #include <bit>
@@ -344,6 +345,13 @@ struct MockWorld {
     bool clockPaused = false;
     bool clockSkipEvent = false;
     int clockSets = 0;
+    // Vehicle tracker / hotwire.
+    uint32_t trackerItem = 0u;  // item in the TRACKER slot
+    int32_t doorLock = 2;       // locked
+    bool needsKeys = true;
+    bool neverUnlocks = true;
+    bool engineOn = false;
+    int tasksCleared = 0;
     // Sprint / super jump.
     bool jumping = false;
     float moveRate = 1.0f;
@@ -502,6 +510,10 @@ vise_status_t VISE_CALL MockInvokeNative(void* user, uint64_t hash, vise_native_
         }
         case N::VEHICLE::_REMOVE_MOD_ITEM_FROM_VEHICLE: {
             const auto item = static_cast<uint32_t>(ctx->args[2]);
+            if (item == m->trackerItem) {
+                m->trackerItem = 0u;
+                return VISE_OK;
+            }
             if (uint32_t& slot = paintSlotOf(item); slot == item) {
                 slot = 0u;
             }
@@ -509,11 +521,19 @@ vise_status_t VISE_CALL MockInvokeNative(void* user, uint64_t hash, vise_native_
         }
         case N::VEHICLE::_IS_MOD_INSTALLED_ON_VEHICLE: {
             const auto item = static_cast<uint32_t>(ctx->args[2]);
+            if (item != 0u && item == m->trackerItem) {
+                ReturnBool(ctx, true);
+                return VISE_OK;
+            }
             ReturnBool(ctx, item != 0u && paintSlotOf(item) == item);
             return VISE_OK;
         }
         case N::VEHICLE::_GET_CURRENT_MOD_ITEM_IN_SLOT_ON_VEHICLE:
             ctx->return_count = 1u;
+            if (static_cast<uint32_t>(ctx->args[2]) == vc::kSlotTracker) {
+                ctx->returns[0] = m->trackerItem;
+                return VISE_OK;
+            }
             ctx->returns[0] = static_cast<uint32_t>(ctx->args[2]) == vc::rage::mem::kSlotPaint2 ? m->paintSlot2
                                                                                                : m->paintSlot1;
             return VISE_OK;
@@ -665,6 +685,25 @@ vise_status_t VISE_CALL MockInvokeNative(void* user, uint64_t hash, vise_native_
             return VISE_OK;
         case N::CLOCK::_IS_CLOCK_PAUSED:
             ReturnBool(ctx, m->clockPaused);
+            return VISE_OK;
+        case N::VEHICLE::SET_VEHICLE_DOORS_LOCKED:
+            m->doorLock = static_cast<int32_t>(ctx->args[2]);
+            return VISE_OK;
+        case N::VEHICLE::GET_VEHICLE_DOOR_LOCK_STATUS:
+            ctx->return_count = 1u;
+            ctx->returns[0] = static_cast<uint64_t>(m->doorLock);
+            return VISE_OK;
+        case N::VEHICLE::_SET_VEHICLE_NEEDS_KEYS:
+            m->needsKeys = ctx->args[2] != 0u;
+            return VISE_OK;
+        case N::VEHICLE::_SET_VEHICLE_NEVER_UNLOCKS:
+            m->neverUnlocks = ctx->args[2] != 0u;
+            return VISE_OK;
+        case N::VEHICLE::SET_VEHICLE_ENGINE_ON:
+            m->engineOn = ctx->args[2] != 0u;
+            return VISE_OK;
+        case N::TASK::CLEAR_PED_TASKS_IMMEDIATELY:
+            ++m->tasksCleared;
             return VISE_OK;
         case N::PED::IS_PED_JUMPING:
             ReturnBool(ctx, m->jumping);
@@ -2475,6 +2514,183 @@ void TestFlyInput() {
     }
 }
 
+void TestQuickSearch() {
+    CHECK(vc::FuzzyScore("", "Anything") < 0);
+    CHECK(vc::FuzzyScore("   ", "Anything") < 0);
+    CHECK(vc::FuzzyScore("god", "God Mode") > 0);
+    CHECK(vc::FuzzyScore("GOD", "god mode") > 0);  // case-insensitive
+    CHECK(vc::FuzzyScore("gm", "God Mode") > 0);   // word starts
+    CHECK(vc::FuzzyScore("xyz", "God Mode") < 0);
+    CHECK(vc::FuzzyScore("dog", "God Mode") < 0);  // order matters
+    CHECK(vc::FuzzyScore("spawn emer", "Spawn Progen Emerus") > 0);  // spaces in the query are ignored
+    // Consecutive letters at a word start beat the same letters scattered.
+    CHECK(vc::FuzzyScore("tele", "Teleport to Map Waypoint") > vc::FuzzyScore("tele", "The Electric Lounge"));
+
+    const std::vector<std::string> labels = { "Freeze Clock", "God Mode", "Give Pistol", "Go to Downtown Core",
+                                              "Lock Weather" };
+    const std::vector<size_t> god = vc::RankMatches("god", labels, 10);
+    CHECK(!god.empty() && god.front() == 1);
+    CHECK(vc::RankMatches("go", labels, 2).size() == 2);  // limit
+    CHECK(vc::RankMatches("", labels, 10).empty());
+    CHECK(vc::RankMatches("qqq", labels, 10).empty());
+    const std::vector<size_t> lock = vc::RankMatches("lock", labels, 10);  // "Lock Weather" and "Freeze cLOCK"
+    CHECK(lock.size() == 2 && lock.front() == 4);
+}
+
+void TestSanitizer() {
+    CHECK(vc::IsSafeModelName("emerus"));
+    CHECK(vc::IsSafeModelName("Police_Cruiser2"));
+    CHECK(!vc::IsSafeModelName(""));
+    CHECK(!vc::IsSafeModelName("bad name"));
+    CHECK(!vc::IsSafeModelName("../x"));
+    CHECK(!vc::IsSafeModelName("0x1234;drop"));
+    CHECK(!vc::IsSafeModelName(std::string(64, 'a')));
+    CHECK(vc::IsSafeModelName(std::string(63, 'a')));
+
+    // The tracker keeps at most kMaxTrackedSpawns vehicles and hands back the oldest, never the kept one.
+    vc::SpawnTracker tracker;
+    auto H = [](uint64_t i) { return vise::NativeHandle{ i, i + 1000u }; };
+    std::vector<vise::NativeHandle> over;
+    for (uint64_t i = 1; i <= vc::kMaxTrackedSpawns; ++i) {
+        over = tracker.Add(H(i), {});
+        CHECK(over.empty());
+    }
+    over = tracker.Add(H(100), H(1));  // the player sits in the oldest: the next oldest goes
+    CHECK(over.size() == 1 && over[0].lo == 2u && tracker.Count() == vc::kMaxTrackedSpawns);
+    over = tracker.Add(H(100), {});  // the same vehicle again is not counted twice
+    CHECK(over.empty() && tracker.Count() == vc::kMaxTrackedSpawns);
+    CHECK(tracker.Add({}, {}).empty() && tracker.Count() == vc::kMaxTrackedSpawns);
+    CHECK(tracker.Prune([](vise::NativeHandle h) { return h.lo % 2u == 0u; }) > 0);  // odd ones are gone
+    CHECK(tracker.Count() > 0);
+    std::vector<vise::NativeHandle> all = tracker.TakeAll(H(100));
+    CHECK(tracker.Count() == 1 && !all.empty());
+    for (const vise::NativeHandle h : all) {
+        CHECK(h.lo != 100u);
+    }
+
+    // Deletions run a few per tick.
+    std::vector<vise::NativeHandle> queue = { H(1), H(2), H(3), H(4), H(5) };
+    CHECK(vc::TakeBatch(queue, vc::kDeletesPerTick).size() == vc::kDeletesPerTick && queue.size() == 3);
+    CHECK(queue.front().lo == 3u);
+    CHECK(vc::TakeBatch(queue, 10).size() == 3 && queue.empty());
+    CHECK(vc::TakeBatch(queue, 10).empty());
+
+    // The spawner refuses a name that is not a model name before hashing anything.
+    MockWorld world{};
+    const vise_host_api_v1 host = MakeMockHost(world);
+    vc::Sandbox sb;
+    vc::SandboxCommand c = Cmd(vc::SandboxCmd::SpawnVehicle);
+    c.text = "car; rm -rf";
+    sb.Tick(&host, 0u, {}, { c }, 0.016f);
+    CHECK(world.modelRequests == 0 && sb.Snapshot().status.find("Not a model name") == 0);
+    CHECK(world.log.find("sanitizer: refused model name") != std::string::npos);
+
+    // Reset Stuck State: a teleport waiting for the scene is cancelled and the player freed.
+    world.sceneStarts = true;
+    c = Cmd(vc::SandboxCmd::TeleportTo);
+    c.pos[0] = 5000.0f;
+    c.pos[1] = 5000.0f;
+    c.pos[2] = 10.0f;
+    sb.Tick(&host, 0u, {}, { c }, 0.016f);
+    world.sceneStarts = false;  // never loads
+    sb.Tick(&host, 0u, {}, {}, 0.016f);
+    CHECK(sb.Snapshot().busy && world.frozen);
+    sb.Tick(&host, 0u, {}, { Cmd(vc::SandboxCmd::ResetStuck) }, 0.016f);
+    CHECK(!sb.Snapshot().busy && !world.frozen && !world.focusActive && world.tasksCleared == 1);
+    CHECK(world.log.find("sanitizer: manual reset (spawn=0 seat=0 teleport=1") != std::string::npos);
+
+    // The watchdog resets work that never finishes, without touching the player's tasks.
+    vc::Sandbox sb2;
+    MockWorld w2{};
+    const vise_host_api_v1 host2 = MakeMockHost(w2);
+    w2.modelValid = w2.modelVehicle = true;
+    w2.modelLoaded = false;  // the model never streams in, but the spawn's own timeout is shorter
+    vc::SandboxCommand sp = Cmd(vc::SandboxCmd::SpawnVehicle);
+    sp.text = "emerus";
+    sb2.Tick(&host2, 0u, {}, { sp }, 0.016f);
+    CHECK(sb2.Snapshot().busy);
+    for (int i = 0; i < 20 && sb2.Snapshot().busy; ++i) {
+        sb2.Tick(&host2, 0u, {}, {}, 1.0f);
+    }
+    CHECK(!sb2.Snapshot().busy && w2.tasksCleared == 0);
+}
+
+void TestVehicleTrackerHotwire() {
+    // The tracker hashes are the JOAAT of their item names.
+    CHECK(vc::kSlotTracker == vise::game::joaat32("TRACKER"));
+    CHECK(vc::kTrackerStandard == vise::game::joaat32("BASIC_TRACKER"));
+    CHECK(vc::kTrackerAdvanced == vise::game::joaat32("ADVANCED_TRACKER"));
+
+    MockWorld world{};
+    world.inVehicle = true;
+    const vise_host_api_v1 host = MakeMockHost(world);
+    vc::Sandbox sb;
+    world.trackerItem = vc::kTrackerAdvanced;
+    sb.Tick(&host, 0u, {}, { Cmd(vc::SandboxCmd::StripTrackers) }, 0.016f);
+    CHECK(world.trackerItem == 0u && sb.Snapshot().status == "Advanced (red) GPS tracker removed");
+    CHECK(world.log.find("VImenu tracker: vehicle") != std::string::npos);
+    world.trackerItem = vc::kTrackerStandard;
+    sb.Tick(&host, 0u, {}, { Cmd(vc::SandboxCmd::StripTrackers) }, 0.016f);
+    CHECK(world.trackerItem == 0u && sb.Snapshot().status == "Standard (yellow) GPS tracker removed");
+    sb.Tick(&host, 0u, {}, { Cmd(vc::SandboxCmd::StripTrackers) }, 0.016f);
+    CHECK(sb.Snapshot().status == "No GPS tracker on this vehicle");
+
+    sb.Tick(&host, 0u, {}, { Cmd(vc::SandboxCmd::UnlockVehicle) }, 0.016f);
+    CHECK(world.doorLock == 1 && !world.neverUnlocks && world.needsKeys);  // unlock alone keeps the keys
+    CHECK(world.log.find("door lock status 2 -> 1") != std::string::npos);
+    sb.Tick(&host, 0u, {}, { Cmd(vc::SandboxCmd::HotwireVehicle) }, 0.016f);
+    CHECK(!world.needsKeys && world.engineOn);
+
+    // Auto: once per vehicle the player starts to use.
+    MockWorld w2{};
+    const vise_host_api_v1 host2 = MakeMockHost(w2);
+    vc::Sandbox sb2;
+    vc::SandboxToggles t{};
+    t.autoHotwire = true;
+    sb2.Tick(&host2, 0u, t, {}, 0.016f);
+    CHECK(w2.needsKeys);  // on foot: nothing
+    w2.inVehicle = true;
+    w2.entering = true;
+    sb2.Tick(&host2, 0u, t, {}, 0.016f);
+    CHECK(!w2.needsKeys && w2.doorLock == 1 && w2.engineOn);
+    w2.needsKeys = true;
+    sb2.Tick(&host2, 0u, t, {}, 0.016f);
+    CHECK(w2.needsKeys);  // not re-sent every tick for the same vehicle
+
+    // No vehicle at all.
+    MockWorld w3{};
+    const vise_host_api_v1 host3 = MakeMockHost(w3);
+    vc::Sandbox sb3;
+    sb3.Tick(&host3, 0u, {}, { Cmd(vc::SandboxCmd::HotwireVehicle) }, 0.016f);
+    CHECK(sb3.Snapshot().status == "Get in a vehicle first" && w3.needsKeys);
+}
+
+void TestBookmarks() {
+    const std::filesystem::path dir = TempDir(L"vimenu_bm_tests");
+    const std::filesystem::path path = vc::GetWaypointsPath(dir);
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    std::vector<vc::Waypoint> wps = {
+        { "Two\nLines", 1.0f, 2.0f, 3.0f, 0.0f },
+        { "key=value [x]", -1.5f, -2.5f, 0.0f, 90.0f },
+        { "Map marker", 100.0f, nan, 0.0f, 0.0f },  // not finite: saved as 0
+    };
+    for (int i = 0; i < 40; ++i) {
+        wps.push_back({ "Spot " + std::to_string(i), static_cast<float>(i), 0.0f, 0.0f, 0.0f });
+    }
+    CHECK(vc::SaveWaypoints(path, wps));
+    const std::vector<vc::Waypoint> loaded = vc::LoadWaypoints(path);
+    CHECK(loaded.size() == wps.size());
+    if (loaded.size() == wps.size()) {
+        CHECK(loaded[0].name == "Two Lines");
+        CHECK(loaded[1].name == "key=value [x]" && Near(loaded[1].heading, 90.0f));
+        CHECK(Near(loaded[2].x, 100.0f) && Near(loaded[2].y, 0.0f));
+        CHECK(loaded.back().name == "Spot 39" && Near(loaded.back().x, 39.0f));
+    }
+    wps.erase(wps.begin());  // delete, then the file holds one fewer
+    CHECK(vc::SaveWaypoints(path, wps) && vc::LoadWaypoints(path).size() == wps.size());
+    std::filesystem::remove_all(dir);
+}
+
 int main() {
     TestRuntimeDetection();
     TestKeyNames();
@@ -2496,6 +2712,10 @@ int main() {
     TestCatalogs();
     TestFlyInput();
     TestWaypointsPersistence();
+    TestBookmarks();
+    TestQuickSearch();
+    TestSanitizer();
+    TestVehicleTrackerHotwire();
     TestConfig();
     std::printf("%d/%d checks passed\n", g_checks - g_failures, g_checks);
     return g_failures;

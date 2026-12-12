@@ -36,6 +36,7 @@ const char* RuntimeName();  // "VISE" or "Standalone ASI"
 // Saved locations (VImenuWaypoints.ini), render thread only.
 const std::vector<Waypoint>& SavedLocations();
 bool SaveCurrentLocation(const std::string& name);
+bool SaveLocation(const std::string& name, float x, float y, float z, float headingDeg);
 bool DeleteLocation(size_t index);
 void TeleportToLocation(size_t index);
 

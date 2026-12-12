@@ -9,8 +9,11 @@
 #include "rage/vise_sdk.h"
 #include "sandbox_catalog.h"
 
+#include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace vc {
@@ -41,6 +44,7 @@ struct SandboxToggles {
     float noclipSpeed = 1.0f;     // free-fly speed multiplier (kNoclipSpeedLo - kNoclipSpeedHi)
     bool carFlight = false;       // vehicle_flight_override: fly the vehicle the player sits in
     int flightPreset = 0;         // index into kFlightPresets
+    bool autoHotwire = false;     // unlock + no keys + engine on for any vehicle the player starts to enter
 };
 
 inline constexpr float kTimeScaleMin = 0.1f;
@@ -107,7 +111,44 @@ enum class SandboxCmd : uint8_t {
     GoLandmark,        // a: index into kLandmarks
     Nudge,             // a: 0 forward, 1 up
     AddCash,           // a: index into kCashPresets
+    DeleteSpawned,     // every vehicle VImenu spawned, a few per tick
+    ResetStuck,        // cancel pending spawn / seat / teleport / cash / paint and free the player
+    UnlockVehicle,     // current (or last spawned) vehicle
+    HotwireVehicle,
+    StripTrackers,
 };
+
+// Anti-crash sanitizer: a model name may only hold letters, digits and '_' (1-63 characters), so nothing else
+// is ever hashed and sent to the engine. Pure.
+bool IsSafeModelName(std::string_view name) noexcept;
+
+inline constexpr size_t kMaxTrackedSpawns = 8;  // spawning past this deletes the oldest VImenu vehicle
+inline constexpr size_t kDeletesPerTick = 2;    // entity deletions per script tick, so a batch never stalls one
+
+// Vehicles VImenu spawned, oldest first. Pure, so its caps are unit tested.
+class SpawnTracker {
+public:
+    // Tracks `h`; returns the oldest tracked vehicles over kMaxTrackedSpawns (never `keep`) for deletion.
+    std::vector<vise::NativeHandle> Add(vise::NativeHandle h, vise::NativeHandle keep);
+    // Drops vehicles that no longer exist; returns how many were dropped.
+    size_t Prune(const std::function<bool(vise::NativeHandle)>& exists);
+    // Stops tracking every vehicle except `keep` and returns them, for deletion.
+    std::vector<vise::NativeHandle> TakeAll(vise::NativeHandle keep);
+    size_t Count() const noexcept { return items_.size(); }
+
+private:
+    std::vector<vise::NativeHandle> items_;
+};
+
+// Moves up to `perTick` handles from the front of `queue` into the result. Pure.
+std::vector<vise::NativeHandle> TakeBatch(std::vector<vise::NativeHandle>& queue, size_t perTick);
+
+inline constexpr float kStuckWatchdogSec = 40.0f;  // busy this long with no finish: everything pending is reset
+
+// Vehicle tracker mod items: the TRACKER slot and the two tiers a stolen vehicle can carry.
+inline constexpr uint32_t kSlotTracker = 0x8C570222u;      // joaat32("TRACKER")
+inline constexpr uint32_t kTrackerStandard = 0x8BC8BE8Du;  // joaat32("BASIC_TRACKER"), shown yellow on the map
+inline constexpr uint32_t kTrackerAdvanced = 0xBCD8A25Fu;  // joaat32("ADVANCED_TRACKER"), shown red
 
 inline constexpr const char* kTargetingModes[] = { "Assisted Full", "Assisted Partial", "Free Aim Assisted",
                                                    "Free Aim" };
@@ -128,6 +169,8 @@ struct SandboxSnapshot {
     bool inVehicle = false;
     bool waypointActive = false;
     bool busy = false;  // spawn or teleport still running
+    int trackedSpawns = 0;
+    float waypointPos[3]{};  // valid while waypointActive
     float pos[3]{};
     float headingDeg = 0.0f;
     int32_t clockHour = 12;
@@ -260,6 +303,10 @@ private:
     void StepNoclip(const vise_host_api_v1* host, const SandboxToggles& t, float dt) noexcept;
     void StepFlight(const vise_host_api_v1* host, const SandboxToggles& t, float dt) noexcept;
     void ClearArea(const vise_host_api_v1* host) noexcept;
+    void UnlockAndHotwire(const vise_host_api_v1* host, vise::NativeHandle veh, const char* why) noexcept;
+    void StripTrackers(const vise_host_api_v1* host, vise::NativeHandle veh) noexcept;
+    void ResetStuck(const vise_host_api_v1* host, bool automatic) noexcept;
+    void StepCleanup(const vise_host_api_v1* host, uintptr_t imageBase, float dt) noexcept;
     void ApplyWeather(const vise_host_api_v1* host, int32_t idx, bool lock, const char* why) noexcept;
     void StepWeatherClock(const vise_host_api_v1* host, const SandboxToggles& t, float dt) noexcept;
     void Nudge(const vise_host_api_v1* host, int32_t axis) noexcept;
@@ -296,6 +343,25 @@ private:
     float clockCheckSec_ = 0.0f;
     int clockReapplies_ = 0;
     int32_t clockVerifyMinute_ = -1;   // a SetClock whose read-back is logged on the next tick
+
+    // A spawn that timed out after the engine accepted it may still create its vehicle: watched for a while
+    // and deleted if it shows up, so it is never left behind untracked.
+    struct OrphanWatch {
+        bool active = false;
+        std::string name;
+        uint64_t model = 0u;
+        vise::Vec3 pos{};
+        float elapsedSec = 0.0f;
+        float pollSec = 0.0f;
+        rage::mem::VehiclePoolSnapshot before;
+    };
+
+    SpawnTracker spawned_;
+    std::vector<vise::NativeHandle> deleteQueue_;
+    OrphanWatch orphan_{};
+    float pruneSec_ = 0.0f;
+    float busySec_ = 0.0f;
+    vise::NativeHandle hotwiredVeh_{};  // Auto Unlock & Hotwire already handled this vehicle
 
     PendingSpawn spawn_{};
     PendingTeleport teleport_{};

@@ -111,15 +111,16 @@ const std::vector<Waypoint>& SavedLocations() {
 
 bool SaveCurrentLocation(const std::string& name) {
     const SandboxSnapshot snap = GetSnapshot();
-    if (!snap.playerValid) {
-        return false;
-    }
+    return snap.playerValid && SaveLocation(name, snap.pos[0], snap.pos[1], snap.pos[2], snap.headingDeg);
+}
+
+bool SaveLocation(const std::string& name, float x, float y, float z, float headingDeg) {
     Waypoint wp{};
     wp.name = name.empty() ? ("Location " + std::to_string(g_waypoints.size() + 1)) : name;
-    wp.x = snap.pos[0];
-    wp.y = snap.pos[1];
-    wp.z = snap.pos[2];
-    wp.heading = snap.headingDeg;
+    wp.x = x;
+    wp.y = y;
+    wp.z = z;
+    wp.heading = headingDeg;
     g_waypoints.push_back(std::move(wp));
     return SaveWaypoints(g_waypointsPath, g_waypoints);
 }

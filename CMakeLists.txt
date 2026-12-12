@@ -64,6 +64,8 @@ add_library(VImenu SHARED
     src/rage/game_memory.cpp
     src/sandbox.h
     src/sandbox.cpp
+    src/search.h
+    src/search.cpp
     src/menu_bridge.h
     src/menu_bridge.cpp
     src/input.h
@@ -128,6 +130,8 @@ add_executable(vimenu_tests
     src/rage/rage_runtime.cpp
     src/rage/game_memory.cpp
     src/sandbox.cpp
+    src/search.h
+    src/search.cpp
 )
 target_include_directories(vimenu_tests PRIVATE src third_party/vise)
 set_target_properties(vimenu_tests PROPERTIES COMPILE_WARNING_AS_ERROR ON)

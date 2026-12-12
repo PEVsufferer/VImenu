@@ -2,6 +2,7 @@
 
 #include "input.h"
 #include "menu_bridge.h"
+#include "search.h"
 #include "version.h"
 
 #include <imgui.h>
@@ -83,6 +84,12 @@ int g_weaponIdx = 0;
 int g_targeting = 0;
 int g_landmark = 0;
 int g_scroll[kPageCount + 1]{};  // first visible row per page (index 0 = main menu)
+bool g_searchOpen = false;       // Quick-Search (F3 / Y) replaces the page with fuzzy results
+bool g_searchFocus = false;      // give the search box the keyboard on the next frame
+char g_search[64] = "";
+int g_searchSel = 0;
+int g_searchScroll = 0;
+constexpr size_t kSearchLimit = 40;
 Config* g_cfg = nullptr;            // live config edited by the Settings tab
 std::filesystem::path g_dir;        // where VImenu.ini lives
 float g_lastPanelH = 640.0f;        // measured last frame, for vertical centring
@@ -456,6 +463,10 @@ std::vector<RowDef> BuildRows(SandboxToggles& t, const SandboxSnapshot& snap) {
                                   [] { Send(SandboxCmd::CleanPlayer); }));
             rows.push_back(Action("Heal & Refill Armour", "RUN", "Restores full health and armour on every body zone.",
                                   [] { Send(SandboxCmd::HealArmour); }));
+            rows.push_back(Action("Reset Stuck State", "RESET",
+                                  "Cancels any pending spawn, seating, teleport, cash or paint, and frees the player "
+                                  "(tasks cleared, unfrozen, collision and gravity back).",
+                                  [] { Send(SandboxCmd::ResetStuck); }));
             break;
         case kVehicle: {
             const std::string model(g_modelName);
@@ -492,6 +503,20 @@ std::vector<RowDef> BuildRows(SandboxToggles& t, const SandboxSnapshot& snap) {
             rows.push_back(Stepper("Flight Speed", kFlightPresets[t.flightPreset].name,
                                    "Left/Right picks the Car Flight speed.", t.flightPreset,
                                    static_cast<int>(std::size(kFlightPresets))));
+            rows.push_back(Action("Force Unlock", "RUN",
+                                  "Unlocks the vehicle you are in or getting into (on foot: the one you spawned last).",
+                                  [] { Send(SandboxCmd::UnlockVehicle); }));
+            rows.push_back(Action("Hotwire", "RUN", "Unlocks it, removes the need for keys and starts the engine.",
+                                  [] { Send(SandboxCmd::HotwireVehicle); }));
+            rows.push_back(Action("Strip GPS Trackers", "RUN",
+                                  "Removes the Standard (yellow) or Advanced (red) tracker from the vehicle.",
+                                  [] { Send(SandboxCmd::StripTrackers); }));
+            rows.push_back(Toggle("Auto Unlock & Hotwire", t.autoHotwire,
+                                  "Any vehicle you start to enter is unlocked, needs no keys and has its engine on."));
+            rows.push_back(Action("Delete Spawned Vehicles", std::to_string(snap.trackedSpawns),
+                                  "Deletes every vehicle VImenu spawned (not the one you sit in). Past 8, the oldest "
+                                  "is deleted for you.",
+                                  [] { Send(SandboxCmd::DeleteSpawned); }));
             const int count = static_cast<int>(std::size(kPaintPresets));
             RowDef paint = Value("Paint Preset", std::string("< ") + kPaintPresets[g_paintPreset].name + " >",
                                  "Left/Right picks a primary + secondary colour preset, A paints your vehicle "
@@ -583,6 +608,17 @@ std::vector<RowDef> BuildRows(SandboxToggles& t, const SandboxSnapshot& snap) {
                                   [] { Send(SandboxCmd::Nudge, 0); }));
             rows.push_back(Action("Nudge Up (+5 m)", "GO", "Lifts you 5 metres straight up.",
                                   [] { Send(SandboxCmd::Nudge, 1); }));
+            rows.push_back(Action("Bookmark Map Waypoint", snap.waypointActive ? "SAVE" : "NO WAYPOINT",
+                                  "Saves the waypoint set on the map, named from the box below; teleporting to it "
+                                  "finds the ground from the sky down.",
+                                  [w = snap.waypointActive, x = snap.waypointPos[0], y = snap.waypointPos[1],
+                                   z = snap.waypointPos[2]] {
+                                      if (!w) {
+                                          Notice("Set a waypoint on the map first");
+                                      } else if (MenuBridge::SaveLocation(g_locationName, x, y, z, 0.0f)) {
+                                          g_locationName[0] = '\0';
+                                      }
+                                  }));
             rows.push_back(Action("Save Current Location", "SAVE",
                                   "Saves where you stand, named from the box below, to VImenuWaypoints.ini.", [] {
                                       if (MenuBridge::SaveCurrentLocation(g_locationName)) {
@@ -625,6 +661,55 @@ std::vector<RowDef> BuildRows(SandboxToggles& t, const SandboxSnapshot& snap) {
             break;
         default:
             break;
+    }
+    return rows;
+}
+
+// Quick-Search: every row of every page, plus one row per catalog vehicle, weapon and landmark, ranked by
+// FuzzyScore. Rows keep their actions, so a found toggle flips and a found vehicle spawns.
+std::vector<RowDef> BuildSearchRows(SandboxToggles& t, const SandboxSnapshot& snap) {
+    std::vector<RowDef> all;
+    const int page = g_page;
+    for (int p = 0; p < kPageCount; ++p) {
+        g_page = p;
+        for (RowDef& r : BuildRows(t, snap)) {
+            r.desc = std::string(kPageNames[p]) + ": " + r.desc;
+            r.dashedBefore = false;
+            all.push_back(std::move(r));
+        }
+    }
+    g_page = page;
+    for (const VehicleCategory& cat : kVehicleCategories) {
+        for (size_t i = 0; i < cat.count; ++i) {
+            const CatalogVehicle& v = cat.items[i];
+            all.push_back(Action(std::string("Spawn ") + v.display, "SPAWN",
+                                 std::string("Vehicle (") + cat.name + "): model " + v.model,
+                                 [m = v.model] { Send(SandboxCmd::SpawnVehicle, 0, 0, m); }));
+        }
+    }
+    for (int i = 0; i < static_cast<int>(std::size(kWeaponCatalog)); ++i) {
+        all.push_back(Action(std::string("Give ") + kWeaponCatalog[i].name, "GIVE", "Weapon: adds it to your inventory.",
+                             [i] { Send(SandboxCmd::GiveWeapon, i); }));
+    }
+    for (int i = 0; i < static_cast<int>(std::size(kLandmarks)); ++i) {
+        all.push_back(Action(std::string("Go to ") + kLandmarks[i].name, "GO", "Teleport: landmark.",
+                             [i] { Send(SandboxCmd::GoLandmark, i); }));
+    }
+    std::vector<std::string> labels;
+    labels.reserve(all.size());
+    for (const RowDef& r : all) {
+        labels.push_back(r.label);
+    }
+    std::vector<RowDef> rows;
+    for (const size_t i : RankMatches(g_search, labels, kSearchLimit)) {
+        rows.push_back(std::move(all[i]));
+    }
+    if (rows.empty()) {
+        RowDef hint;
+        hint.label = g_search[0] == '\0' ? "Type to search" : "No matches";
+        hint.desc = "Actions, toggles, vehicles, weapons, landmarks and saved locations. Enter ends typing, then "
+                    "Up/Down and Enter pick a result. F3 / Y or Esc closes the search.";
+        rows.push_back(std::move(hint));
     }
     return rows;
 }
@@ -902,10 +987,22 @@ void Render(bool* open, Config& config) {
         }
         nav = {};  // the next key press belongs to the binding being captured
     }
-    if (nav.tab != 0 && g_page != kMain) {
+    if (nav.search) {
+        g_searchOpen = !g_searchOpen;
+        g_searchFocus = g_searchOpen;
+        g_search[0] = '\0';
+        g_searchSel = 0;
+        g_searchScroll = 0;
+        nav = {};
+    }
+    if (nav.tab != 0 && g_page != kMain && !g_searchOpen) {
         g_page = (g_page + nav.tab + kPageCount) % kPageCount;
     }
     bool back = nav.back;
+    if (back && g_searchOpen) {  // Back closes the search first, then works as usual
+        g_searchOpen = false;
+        back = false;
+    }
     int adjustX = nav.adjustX;
 
     const SandboxSnapshot snap = MenuBridge::GetSnapshot();
@@ -913,10 +1010,10 @@ void Render(bool* open, Config& config) {
     SandboxToggles toggles = MenuBridge::GetToggles();
     const SandboxToggles before = toggles;
     const int pageAtStart = g_page;
-    std::vector<RowDef> rows = BuildRows(toggles, snap);
+    std::vector<RowDef> rows = g_searchOpen ? BuildSearchRows(toggles, snap) : BuildRows(toggles, snap);
 
     const int rowCount = static_cast<int>(rows.size());
-    int& sel = (g_page == kMain) ? g_mainSel : g_sel[g_page];
+    int& sel = g_searchOpen ? g_searchSel : (g_page == kMain) ? g_mainSel : g_sel[g_page];
     if (rowCount > 0) {
         if (nav.navY != 0) {
             sel = (sel + nav.navY + rowCount) % rowCount;
@@ -928,7 +1025,7 @@ void Render(bool* open, Config& config) {
 
     // Left/Right (Numpad 4/6) on a row that is not a slider/stepper cycles the top-level categories.
     int cycleDir = 0;
-    if (g_page != kMain && adjustX != 0 && rowCount > 0 &&
+    if (g_page != kMain && !g_searchOpen && adjustX != 0 && rowCount > 0 &&
         LeftRightCyclesTabs(rows[static_cast<size_t>(sel)].numeric, rows[static_cast<size_t>(sel)].slider >= 0.0f)) {
         cycleDir = adjustX;
         adjustX = 0;
@@ -936,7 +1033,7 @@ void Render(bool* open, Config& config) {
 
     // Long pages show a window of rows that follows the selection.
     const int visibleRows = std::min(rowCount, std::clamp(config.visibleRows, kRowsMin, kRowsMax));
-    int& firstRow = g_scroll[g_page + 1];
+    int& firstRow = g_searchOpen ? g_searchScroll : g_scroll[g_page + 1];
     if (sel < firstRow) {
         firstRow = sel;
     }
@@ -1005,13 +1102,28 @@ void Render(bool* open, Config& config) {
                           config.showBanner ? 0.0f : panelRound,
                           config.showBanner ? ImDrawFlags_None : ImDrawFlags_RoundCornersTop);
         dl->AddText(g_body, 19.0f * s, ImVec2(ib.x + padX, ib.y + (indexH - 19.0f * s) * 0.5f), kColLavender, counter);
-        if (g_page != kMain) {
-            const char* crumb = kPageNames[g_page];
+        if (g_page != kMain || g_searchOpen) {
+            const char* crumb = g_searchOpen ? "QUICK SEARCH" : kPageNames[g_page];
             const float cw = TextW(g_body, smallSize, crumb);
             BoldText(dl, g_body, smallSize, ImVec2(ib.x + w - padX - cw, ib.y + (indexH - smallSize) * 0.5f),
                      kColMagenta, crumb);
         }
         ImGui::Dummy(ImVec2(w, indexH));
+        if (g_searchOpen) {
+            ImGui::Dummy(ImVec2(w, 8.0f * s));
+            if (g_searchFocus) {
+                ImGui::SetKeyboardFocusHere();
+                g_searchFocus = false;
+            }
+            const std::string typed(g_search);
+            TextBox("##search", "Search (F3 / Y closes)", g_search, sizeof(g_search), top.x + padX, w - padX * 2.0f, s,
+                    nullptr);
+            if (typed != g_search) {
+                g_searchSel = 0;
+                g_searchScroll = 0;
+            }
+            ImGui::Dummy(ImVec2(w, 8.0f * s));
+        }
 
         RowInput act{ nav.select, adjustX, nav.adjustAccel, nav.resetOrDelete };
         const bool mouseMoved = io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f;
@@ -1115,7 +1227,9 @@ void Render(bool* open, Config& config) {
             dl->AddRectFilled(ImVec2(trackX, thumbY), ImVec2(trackX + 2.0f * s, thumbY + thumbH), kColCyan);
         }
 
-        if (g_page == kVehicle) {
+        if (g_searchOpen) {
+            // The search box sits above the results.
+        } else if (g_page == kVehicle) {
             ImGui::Dummy(ImVec2(w, 10.0f * s));
             TextBox("##model", "Vehicle model name (Enter spawns)", g_modelName, sizeof(g_modelName), top.x + padX,
                     w - padX * 2.0f, s, [] { Send(SandboxCmd::SpawnVehicle, 0, 0, g_modelName); });
@@ -1135,7 +1249,7 @@ void Render(bool* open, Config& config) {
 
         // Description and live status: shown on sub-pages or while a live toast notice is active.
         const bool noticeLive = !g_notice.empty() && ImGui::GetTime() < g_noticeUntil;
-        if (g_page != kMain || noticeLive) {
+        if (g_page != kMain || g_searchOpen || noticeLive) {
             ImGui::Dummy(ImVec2(w, 8.0f * s));
             const ImVec2 p = ImGui::GetCursorScreenPos();
             DashedLine(dl, p.x + padX, p.x + w - padX, p.y, kColDash, s);
@@ -1145,7 +1259,7 @@ void Render(bool* open, Config& config) {
             const std::string status = noticeLive ? g_notice
                                                   : (attached ? snap.status : ("Native bridge: " + rt.statusText));
             float y = p.y + 8.0f * s;
-            if (g_page != kMain) {
+            if (g_page != kMain || g_searchOpen) {
                 const float dh = g_body->CalcTextSizeA(smallSize, FLT_MAX, innerW, desc).y;
                 dl->AddText(g_body, smallSize, ImVec2(p.x + padX, y), kColLavender, desc, nullptr, innerW);
                 y += dh + 5.0f * s;

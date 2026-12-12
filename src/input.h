@@ -34,6 +34,7 @@ struct MenuInput {
     bool back = false;          // B / Backspace
     bool resetOrDelete = false; // X / Delete
     int tab = 0;                // -1 previous / +1 next tab (LB / RB, Q / E)
+    bool search = false;        // Quick-Search on / off (F3 / Y)
 };
 
 struct GlobalChords {
@@ -50,6 +51,7 @@ struct MenuRawHardware {
     bool keyDelete = false;
     bool keyTabPrev = false;
     bool keyTabNext = false;
+    bool keySearch = false;
     uint16_t padButtons = 0; // Bitwise OR of XINPUT_GAMEPAD_* across connected slots 0..3
     uint16_t chordMod = 0x0200u; // menu toggle chord: held modifier ...
     uint16_t chordKey = 0x4000u; // ... and the button pressed with it
@@ -186,6 +188,7 @@ struct MenuNavTracker {
     bool prevKeyDelete = false;
     bool prevKeyTabPrev = false;
     bool prevKeyTabNext = false;
+    bool prevKeySearch = false;
     uint16_t bumperTabArmed = 0; // bumpers pressed alone, waiting for release to switch tab
     bool ignoreHeld = false;     // next Update only records what is already held (menu just opened)
     MenuRepeatAxis navYRepeat;
@@ -198,6 +201,7 @@ struct MenuNavTracker {
         prevKeyDelete = false;
         prevKeyTabPrev = false;
         prevKeyTabNext = false;
+        prevKeySearch = false;
         bumperTabArmed = 0;
         navYRepeat.Reset();
         adjustXRepeat.Reset();
@@ -226,6 +230,7 @@ struct MenuNavTracker {
             prevKeyDelete = hw.keyDelete;
             prevKeyTabPrev = hw.keyTabPrev;
             prevKeyTabNext = hw.keyTabNext;
+            prevKeySearch = hw.keySearch;
             return out;
         }
 
@@ -279,6 +284,9 @@ struct MenuNavTracker {
         out.select = (!textInputActive && enterPressed) || (facePressed & kBtnA) != 0;
         out.back = (!textInputActive && backPressed) || (facePressed & kBtnB) != 0;
         out.resetOrDelete = (!textInputActive && delPressed) || (facePressed & kBtnX) != 0;
+        constexpr uint16_t kBtnY = 0x8000u;
+        out.search = (hw.keySearch && !prevKeySearch) || (facePressed & kBtnY) != 0;
+        prevKeySearch = hw.keySearch;
         return out;
     }
 };

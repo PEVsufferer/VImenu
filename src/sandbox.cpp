@@ -254,6 +254,13 @@ void Sandbox::Tick(const vise_host_api_v1* host,
     }
     const World world(host);
     snap_.waypointActive = world.is_waypoint_active();
+    if (snap_.waypointActive) {
+        if (const auto wp = world.waypoint_coords(); wp && vise::game::is_finite(*wp)) {
+            snap_.waypointPos[0] = wp->x;
+            snap_.waypointPos[1] = wp->y;
+            snap_.waypointPos[2] = wp->z;
+        }
+    }
     snap_.clockHour = world.clock_hours();
     snap_.clockMinute = world.clock_minutes();
 
@@ -277,8 +284,14 @@ void Sandbox::Tick(const vise_host_api_v1* host,
     StepSeat(host, dt);
     StepTeleport(host, dt);
     StepCash(host, imageBase, dt);
+    StepCleanup(host, imageBase, dt);
     snap_.busy = spawn_.phase != PendingSpawn::Phase::None || seat_.active || teleport_.active ||
                  cash_.stage != PendingCash::Stage::None || paint_.active;
+    busySec_ = snap_.busy ? busySec_ + dt : 0.0f;
+    if (busySec_ > kStuckWatchdogSec) {
+        ResetStuck(host, true);
+    }
+    snap_.trackedSpawns = static_cast<int>(spawned_.Count());
 }
 
 SandboxSnapshot Sandbox::Snapshot() const {
@@ -341,6 +354,13 @@ void Sandbox::ApplyToggles(const vise_host_api_v1* host, const SandboxToggles& t
     }
 
     StepWeatherClock(host, t, dt);
+
+    if (t.autoHotwire && vehicle_.valid() && !Same(vehicle_, hotwiredVeh_)) {
+        UnlockAndHotwire(host, vehicle_, "auto");
+        hotwiredVeh_ = vehicle_;
+    } else if (!vehicle_.valid()) {
+        hotwiredVeh_ = {};
+    }
 
     // Vehicle invincibility follows the player into whichever vehicle they drive.
     if (shieldedVehicle_.valid() && (!t.vehInvincible || !Same(shieldedVehicle_, vehicle_))) {
@@ -437,6 +457,175 @@ void Sandbox::ApplyToggles(const vise_host_api_v1* host, const SandboxToggles& t
     StepNoclip(host, t, dt);
     StepFlight(host, t, dt);
     applied_ = t;
+}
+
+bool IsSafeModelName(std::string_view name) noexcept {
+    if (name.empty() || name.size() > 63u) {
+        return false;
+    }
+    return std::all_of(name.begin(), name.end(), [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+    });
+}
+
+std::vector<vise::NativeHandle> SpawnTracker::Add(vise::NativeHandle h, vise::NativeHandle keep) {
+    std::vector<vise::NativeHandle> over;
+    if (!h.valid()) {
+        return over;
+    }
+    std::erase_if(items_, [h](vise::NativeHandle x) { return Same(x, h); });
+    items_.push_back(h);
+    for (size_t i = 0; items_.size() > kMaxTrackedSpawns && i < items_.size();) {
+        if (Same(items_[i], keep) || Same(items_[i], h)) {
+            ++i;
+            continue;
+        }
+        over.push_back(items_[i]);
+        items_.erase(items_.begin() + static_cast<std::ptrdiff_t>(i));
+    }
+    return over;
+}
+
+size_t SpawnTracker::Prune(const std::function<bool(vise::NativeHandle)>& exists) {
+    return static_cast<size_t>(std::erase_if(items_, [&exists](vise::NativeHandle x) { return !exists(x); }));
+}
+
+std::vector<vise::NativeHandle> SpawnTracker::TakeAll(vise::NativeHandle keep) {
+    std::vector<vise::NativeHandle> out;
+    std::vector<vise::NativeHandle> kept;
+    for (const vise::NativeHandle h : items_) {
+        (Same(h, keep) ? kept : out).push_back(h);
+    }
+    items_ = std::move(kept);
+    return out;
+}
+
+std::vector<vise::NativeHandle> TakeBatch(std::vector<vise::NativeHandle>& queue, size_t perTick) {
+    const size_t n = std::min(perTick, queue.size());
+    std::vector<vise::NativeHandle> out(queue.begin(), queue.begin() + static_cast<std::ptrdiff_t>(n));
+    queue.erase(queue.begin(), queue.begin() + static_cast<std::ptrdiff_t>(n));
+    return out;
+}
+
+// Unlocked, no keys, never re-locks, engine on: what a stolen or freshly spawned vehicle needs before the
+// player can drive it. `why` null: no log line (the seat flow logs its own).
+void Sandbox::UnlockAndHotwire(const vise_host_api_v1* host, vise::NativeHandle veh, const char* why) noexcept {
+    const vise::game::NativeInvoker inv(host);
+    const bool unlocked = inv.invoke_void(N::VEHICLE::SET_VEHICLE_DOORS_LOCKED, veh, int32_t{ 1 });
+    const bool keys = inv.invoke_void(N::VEHICLE::_SET_VEHICLE_NEEDS_KEYS, veh, false);
+    const bool relock = inv.invoke_void(N::VEHICLE::_SET_VEHICLE_NEVER_UNLOCKS, veh, false);
+    const bool engine = inv.invoke_void(N::VEHICLE::SET_VEHICLE_ENGINE_ON, veh, true, true, false);
+    if (why) {
+        LogF(host, "vehicle: %s %llx: unlock %s, needs-keys off %s, never-unlocks off %s, engine on %s", why, Id(veh),
+             unlocked ? "ok" : "refused", keys ? "ok" : "refused", relock ? "ok" : "refused",
+             engine ? "ok" : "refused");
+    }
+}
+
+// Removes whatever item sits in the TRACKER slot, then either known tier still installed.
+void Sandbox::StripTrackers(const vise_host_api_v1* host, vise::NativeHandle veh) noexcept {
+    const Vehicle v(host, veh);
+    const uint32_t before = v.current_mod_in_slot(kSlotTracker);
+    int removed = 0;
+    if (before != 0u && before != 0xFFFFFFFFu && v.remove_mod_item(before)) {
+        ++removed;
+    }
+    for (const uint32_t tier : { kTrackerStandard, kTrackerAdvanced }) {
+        if (tier != before && v.is_mod_installed(tier) && v.remove_mod_item(tier)) {
+            ++removed;
+        }
+    }
+    const uint32_t after = v.current_mod_in_slot(kSlotTracker);
+    LogF(host, "tracker: vehicle %llx slot held 0x%08X, %d removal(s) sent, slot now 0x%08X", Id(veh), before, removed,
+         after);
+    if (before == 0u || before == 0xFFFFFFFFu) {
+        snap_.status = removed > 0 ? "GPS tracker removed" : "No GPS tracker on this vehicle";
+    } else if (after == 0u || after == 0xFFFFFFFFu) {
+        snap_.status = before == kTrackerAdvanced   ? "Advanced (red) GPS tracker removed"
+                       : before == kTrackerStandard ? "Standard (yellow) GPS tracker removed"
+                                                    : "GPS tracker removed";
+    } else {
+        snap_.status = "The game kept the GPS tracker on this vehicle";
+    }
+}
+
+// Cancels everything pending and frees the player (or, from the watchdog, only the pending work).
+void Sandbox::ResetStuck(const vise_host_api_v1* host, bool automatic) noexcept {
+    const World world(host);
+    vise::game::Streaming streaming(host);
+    const bool hadSpawn = spawn_.phase != PendingSpawn::Phase::None;
+    if (hadSpawn) {
+        (void)world.release_model(spawn_.model);
+    }
+    spawn_ = {};
+    const bool hadSeat = seat_.active;
+    if (hadSeat) {
+        EndSeat(host);
+    }
+    const bool hadTeleport = teleport_.active;
+    if (hadTeleport) {
+        if (teleport_.loadScene) {
+            (void)streaming.load_scene_stop();
+        }
+        (void)streaming.clear_focus();
+        if (!Same(teleport_.target, noclipTarget_)) {
+            (void)Entity(host, teleport_.target).freeze_entity_position(false);
+        }
+    }
+    teleport_ = {};
+    const bool hadCash = cash_.stage != PendingCash::Stage::None;
+    cash_ = {};
+    const bool hadPaint = paint_.active;
+    paint_ = {};
+    busySec_ = 0.0f;
+    if (!automatic && ped_.valid()) {
+        (void)vise::game::Task(host).clear_ped_tasks_immediately(ped_);
+        if (!applied_.noclip) {  // noclip holds its own frozen, collision-free entity
+            const Entity p(host, ped_);
+            (void)p.freeze_entity_position(false);
+            (void)p.set_entity_collision(true);
+            (void)p.set_visible(true);
+            if (!applied_.antiGravity) {
+                (void)p.set_has_gravity(true);
+            }
+        }
+    }
+    LogF(host, "sanitizer: %s reset (spawn=%d seat=%d teleport=%d cash=%d paint=%d)",
+         automatic ? "watchdog" : "manual", hadSpawn ? 1 : 0, hadSeat ? 1 : 0, hadTeleport ? 1 : 0, hadCash ? 1 : 0,
+         hadPaint ? 1 : 0);
+    snap_.status = automatic ? "A pending action hung and was reset" : "Pending actions reset, player freed";
+}
+
+// Deletes queued vehicles a few per tick, drops tracked vehicles that are gone, and watches for a vehicle
+// created late by a spawn that timed out.
+void Sandbox::StepCleanup(const vise_host_api_v1* host, uintptr_t imageBase, float dt) noexcept {
+    for (const vise::NativeHandle veh : TakeBatch(deleteQueue_, kDeletesPerTick)) {
+        if (!(seated_ && Same(veh, vehicle_))) {
+            DeleteVehicle(host, veh);
+        }
+    }
+    if ((pruneSec_ += dt) >= 2.0f) {
+        pruneSec_ = 0.0f;
+        (void)spawned_.Prune([host](vise::NativeHandle h) { return Entity(host, h).exists(); });
+    }
+    if (!orphan_.active) {
+        return;
+    }
+    orphan_.elapsedSec += dt;
+    if ((orphan_.pollSec += dt) < 0.5f) {
+        return;
+    }
+    orphan_.pollSec = 0.0f;
+    vise::NativeHandle found{};
+    const int match = rage::mem::FindSpawnedVehicle(host, imageBase, orphan_.before, orphan_.model, orphan_.pos, found);
+    if (match >= 1 && found.valid() && !Same(found, vehicle_)) {
+        LogF(host, "sanitizer: %s appeared %.1f s after its spawn timed out; deleted", orphan_.name.c_str(),
+             orphan_.elapsedSec);
+        DeleteVehicle(host, found);
+        orphan_ = {};
+    } else if (match < 0 || orphan_.elapsedSec > 10.0f) {
+        orphan_ = {};
+    }
 }
 
 // SET_WEATHER_TYPE first (the persistent target, locked when Lock Weather is on), then SET_CURR_WEATHER_STATE
@@ -660,13 +849,17 @@ void Sandbox::StepFlight(const vise_host_api_v1* host, const SandboxToggles& t, 
 
 void Sandbox::Run(const vise_host_api_v1* host, uintptr_t imageBase, const SandboxCommand& cmd) noexcept {
     const Player player = Player::local(host);
-    // Paint also reaches the vehicle spawned last, so a car spawned with Spawn Inside off can be painted.
-    const vise::NativeHandle paintTarget =
+    // Paint, unlock, hotwire and tracker removal also reach the vehicle spawned last, so a car spawned with
+    // Spawn Inside off can be handled from outside.
+    const vise::NativeHandle anyVehicle =
         vehicle_.valid() || !Entity(host, lastSpawned_).exists() ? vehicle_ : lastSpawned_;
+    const bool reachesLastSpawned = cmd.type == SandboxCmd::PaintVehicle || cmd.type == SandboxCmd::UnlockVehicle ||
+                                    cmd.type == SandboxCmd::HotwireVehicle || cmd.type == SandboxCmd::StripTrackers;
     const bool needsVehicle = cmd.type == SandboxCmd::RepairVehicle || cmd.type == SandboxCmd::WashVehicle ||
-                              cmd.type == SandboxCmd::FlipVehicle ||
-                              (cmd.type == SandboxCmd::PaintVehicle && !paintTarget.valid());
-    if (!ped_.valid() && cmd.type != SandboxCmd::SetWeather && cmd.type != SandboxCmd::SetClock) {
+                              cmd.type == SandboxCmd::FlipVehicle || (reachesLastSpawned && !anyVehicle.valid());
+    const bool worldOnly = cmd.type == SandboxCmd::SetWeather || cmd.type == SandboxCmd::SetClock ||
+                           cmd.type == SandboxCmd::DeleteSpawned || cmd.type == SandboxCmd::ResetStuck;
+    if (!ped_.valid() && !worldOnly) {
         snap_.status = "Player not available yet";
         return;
     }
@@ -698,7 +891,7 @@ void Sandbox::Run(const vise_host_api_v1* host, uintptr_t imageBase, const Sandb
             snap_.status = "Vehicle washed";
             break;
         case SandboxCmd::PaintVehicle:
-            Paint(host, imageBase, paintTarget, cmd.a);
+            Paint(host, imageBase, anyVehicle, cmd.a);
             break;
         case SandboxCmd::SetWeather:
             if (cmd.a >= 0 && cmd.a < static_cast<int32_t>(std::size(kWeathers))) {
@@ -787,6 +980,34 @@ void Sandbox::Run(const vise_host_api_v1* host, uintptr_t imageBase, const Sandb
             break;
         case SandboxCmd::AddCash:
             AddCash(host, imageBase, cmd.a);
+            break;
+        case SandboxCmd::DeleteSpawned: {
+            const std::vector<vise::NativeHandle> all = spawned_.TakeAll(seated_ ? vehicle_ : vise::NativeHandle{});
+            deleteQueue_.insert(deleteQueue_.end(), all.begin(), all.end());
+            snap_.status = Fmt(spawned_.Count() > 0 ? "Deleting %.0f spawned vehicle(s); the one you sit in stays"
+                                                    : "Deleting %.0f spawned vehicle(s)",
+                               static_cast<double>(all.size()));
+            LogF(host, "sanitizer: %zu spawned vehicle(s) queued for deletion", all.size());
+            break;
+        }
+        case SandboxCmd::ResetStuck:
+            ResetStuck(host, false);
+            break;
+        case SandboxCmd::UnlockVehicle: {
+            const Vehicle v(host, anyVehicle);
+            const int32_t before = v.door_lock_status();
+            (void)v.set_doors_locked(1);
+            (void)vise::game::NativeInvoker(host).invoke_void(N::VEHICLE::_SET_VEHICLE_NEVER_UNLOCKS, anyVehicle, false);
+            LogF(host, "vehicle: unlock %llx, door lock status %d -> %d", Id(anyVehicle), before, v.door_lock_status());
+            snap_.status = "Vehicle unlocked";
+            break;
+        }
+        case SandboxCmd::HotwireVehicle:
+            UnlockAndHotwire(host, anyVehicle, "hotwire");
+            snap_.status = "Vehicle hotwired: no keys needed, engine on";
+            break;
+        case SandboxCmd::StripTrackers:
+            StripTrackers(host, anyVehicle);
             break;
     }
 }
@@ -972,6 +1193,11 @@ void Sandbox::StartSpawn(const vise_host_api_v1* host, const std::string& rawNam
         snap_.status = "Type a vehicle model name first";
         return;
     }
+    if (!IsSafeModelName(name)) {
+        snap_.status = "Not a model name (letters, digits and _ only): " + name.substr(0, 40);
+        LogF(host, "sanitizer: refused model name of %zu characters", name.size());
+        return;
+    }
     const World world(host);
     const uint64_t model = vise::game::model_hash64(name);
     if (!world.is_model_valid(model) || !world.is_model_vehicle(model)) {
@@ -1000,6 +1226,14 @@ void Sandbox::StepSpawn(const vise_host_api_v1* host, uintptr_t imageBase, float
     spawn_.elapsedSec += dt;
     spawn_.pollSec += dt;
     if (spawn_.elapsedSec > kSpawnTimeoutSec) {
+        if (spawn_.phase == PendingSpawn::Phase::WaitPool) {  // the engine accepted it: it may still appear
+            orphan_ = {};
+            orphan_.active = true;
+            orphan_.name = spawn_.name;
+            orphan_.model = spawn_.model;
+            orphan_.pos = spawn_.pos;
+            orphan_.before = spawn_.before;
+        }
         finish("Vehicle spawn timed out: " + spawn_.name);
         return;
     }
@@ -1070,6 +1304,10 @@ void Sandbox::StepSpawn(const vise_host_api_v1* host, uintptr_t imageBase, float
         DeleteVehicle(host, previous);
     }
     lastSpawned_ = found;
+    for (const vise::NativeHandle old : spawned_.Add(found, ped_.valid() && seated_ ? vehicle_ : vise::NativeHandle{})) {
+        deleteQueue_.push_back(old);
+        LogF(host, "sanitizer: over %zu spawned vehicles, the oldest (%llx) is deleted", kMaxTrackedSpawns, Id(old));
+    }
     finish("Spawned " + spawn_.name);
 }
 
@@ -1102,10 +1340,7 @@ void Sandbox::SeatPlayerIn(const vise_host_api_v1* host, vise::NativeHandle vehi
     EndSeat(host);  // a spawn that was still being seated gives way to this one
     const vise::game::NativeInvoker inv(host);
     // A new vehicle can start locked or needing keys; the warp does not get past either.
-    (void)inv.invoke_void(N::VEHICLE::SET_VEHICLE_DOORS_LOCKED, vehicle, int32_t{ 1 });
-    (void)inv.invoke_void(N::VEHICLE::_SET_VEHICLE_NEEDS_KEYS, vehicle, false);
-    (void)inv.invoke_void(N::VEHICLE::_SET_VEHICLE_NEVER_UNLOCKS, vehicle, false);
-    (void)inv.invoke_void(N::VEHICLE::SET_VEHICLE_ENGINE_ON, vehicle, true, true, false);
+    UnlockAndHotwire(host, vehicle, nullptr);
     // Only the warp task: SET_PED_INTO_VEHICLE sent next to it can clear the ped's tasks, the warp included.
     seat_ = {};
     seat_.active = true;
@@ -1333,7 +1568,8 @@ void Sandbox::StepTeleport(const vise_host_api_v1* host, float dt) noexcept {
     }
     // Probing from the sky down always lands in the open, never inside a building or below the terrain.
     const auto surface = FindSurface(host, teleport_.pos.x, teleport_.pos.y,
-                                     { 1000.0f, 500.0f, teleport_.pos.z + 50.0f, teleport_.pos.z + 2.0f });
+                                     { 1000.0f, 800.0f, 600.0f, 400.0f, 250.0f, 120.0f, teleport_.pos.z + 50.0f,
+                                       teleport_.pos.z + 2.0f });
     if (surface && !teleport_.probeLogged) {
         teleport_.probeLogged = true;
         LogF(host, "teleport: surface at z=%.2f (ground=%d water=%d) after %.1f s, scene loaded=%d", surface->z,

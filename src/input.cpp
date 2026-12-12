@@ -38,7 +38,7 @@ std::atomic<uint32_t> g_heldBack{ 0 };
 // Menu keys pressed since the last menu poll, recorded from WM_KEYDOWN: at a low frame rate a quick tap can
 // start and end between two polls, and polling alone would lose it.
 constexpr uint32_t kTapKeys[] = { VK_UP,      VK_DOWN,   VK_LEFT,   VK_RIGHT,  VK_NUMPAD4, VK_NUMPAD6, VK_RETURN,
-                                  VK_ESCAPE,  VK_BACK,   VK_NUMPAD0, VK_DELETE, 'Q',        'E' };
+                                  VK_ESCAPE,  VK_BACK,   VK_NUMPAD0, VK_DELETE, 'Q',        'E',        VK_F3 };
 std::atomic<uint32_t> g_taps{ 0 };
 
 int TapBit(uint32_t vk) {
@@ -547,6 +547,7 @@ MenuInput PollMenu(float dt, bool textInputActive) {
     hw.keyDelete = down(VK_DELETE);
     hw.keyTabPrev = down('Q');
     hw.keyTabNext = down('E');
+    hw.keySearch = down(VK_F3);
     hw.padButtons = ReadMenuPadButtons();
     hw.chordMod = g_padChordMod.load();
     hw.chordKey = g_padChordKey.load();
