@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## [1.2.0-rc.1] - 2026-12-12
+
+> **Release candidate: unit-tested only, not yet verified in-game.** Every change below builds cleanly and passes the self-tests, but none of it has been tried in a running game yet. Expect bugs, especially in vehicle seating, Switch Protagonist and Bodyguards. Use v1.1.0 if you need a known-good build.
 
 ### Changed
 - **`Esc` is a Back key inside the menu** (with `Backspace` and `Numpad 0`): one page up, then close. While the menu is open the game never sees it, including the press that closes the menu; with the menu closed it opens the pause menu as before. `Esc` also cancels key capture.
