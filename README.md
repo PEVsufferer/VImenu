@@ -19,7 +19,7 @@
 | **Wardrobe & Swap** | Switch protagonist (when the partner is nearby and ready), scan and wear the game's loaded outfit presets (pick or random), clean outfit |
 | **Bodyguards** | Recruit the nearest pedestrian (up to 6) into your group and relationship group with a chosen weapon, five formations, police ignore / everyone ignores you, dismiss all |
 | **Story Cheats** | Screen filters, explosive and fire ammo, ghost town, chaos traffic, lightning strike. None of them sets the game's cheat-used stat, so saving stays on |
-| **Collectibles** | Rows only, marked `[Pending VISE Opcode]`: the pickup models and target stats are not in the VISE headers yet, so selecting them logs and sends nothing |
+| **Collectibles** | Pull collectibles to you, drop them on you (per category or all), target radars. Rows only, marked `[Pending VISE Opcode]`: the pickup models and target stats are not in the VISE headers yet, so selecting them logs and sends nothing |
 | **Settings & Bindings** | Live key rebinding, controller combo, theme presets and RGB accents, overlay scale / opacity / rows / position, startup defaults, noclip speed and sprint cap, active runtime. Stored in `VImenu.ini` |
 
 Mouse, keyboard and XInput controllers are all supported.

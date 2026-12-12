@@ -161,6 +161,15 @@ inline constexpr ScreenFilter kScreenFilters[] = {
 // Features whose opcodes or data are not in the VImenu / VISE headers yet. Their rows send PendingOpcode.
 inline constexpr const char* kPendingLabel = "[Pending VISE Opcode]";
 
+// Collectible categories on the Collectibles page. Pulling and dropping them stays pending until the pickup
+// models are in the VISE headers; the drop rows are also what Quick-Search finds.
+inline constexpr const char* kCollectibleCategories[] = { "Trading Cards",   "Flamingos",       "Watches",
+                                                          "Underwater Items", "Buried Treasure", "Books & Magazines" };
+inline constexpr const char* kDropAllCollectibles = "Drop All Collectibles on Me";
+inline std::string DropCollectibleLabel(std::string_view category) {
+    return "Drop " + std::string(category) + " on Me";
+}
+
 // Anti-crash sanitizer: a model name may only hold letters, digits and '_' (1-63 characters), so nothing else
 // is ever hashed and sent to the engine. Pure.
 bool IsSafeModelName(std::string_view name) noexcept;

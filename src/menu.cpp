@@ -718,12 +718,16 @@ std::vector<RowDef> BuildRows(SandboxToggles& t, const SandboxSnapshot& snap) {
                                   [] { Send(SandboxCmd::LightningStrike); }));
             break;
         case kCollectibles:
-            rows.push_back(Pending("Pull Trading Cards to Me", "Collectible pickup models are not in the headers."));
-            rows.push_back(Pending("Pull Flamingos to Me", "Collectible pickup models are not in the headers."));
-            rows.push_back(Pending("Pull Watches to Me", "Collectible pickup models are not in the headers."));
-            rows.push_back(Pending("Pull Underwater Items to Me", "Collectible pickup models are not in the headers."));
-            rows.push_back(Pending("Pull Buried Treasure to Me", "Collectible pickup models are not in the headers."));
-            rows.push_back(Pending("Pull Books & Magazines to Me", "Collectible pickup models are not in the headers."));
+            for (const char* c : kCollectibleCategories) {
+                rows.push_back(Pending(std::string("Pull ") + c + " to Me",
+                                       "Collectible pickup models are not in the headers."));
+            }
+            for (const char* c : kCollectibleCategories) {
+                rows.push_back(Pending(DropCollectibleLabel(c), "Dropping collectibles at your position needs "
+                                                                "their pickup models, which are not in the headers."));
+            }
+            rows.push_back(Pending(kDropAllCollectibles, "Dropping collectibles at your position needs their "
+                                                         "pickup models, which are not in the headers."));
             rows.push_back(Pending("Radar: Street Art Targets", "Target stats and positions are not in the headers."));
             rows.push_back(Pending("Radar: Art Pieces", "Target stats and positions are not in the headers."));
             rows.push_back(Pending("Radar: Style Magazines", "Target stats and positions are not in the headers."));

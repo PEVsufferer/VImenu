@@ -2824,6 +2824,36 @@ void TestWardrobeGuardsCheats() {
         CHECK(world.nativeCalls - start == perTick);
         CHECK(sb.Snapshot().status == "Pull Flamingos to Me: [Pending VISE Opcode], nothing was sent");
         CHECK(world.log.find("pending: \"Pull Flamingos to Me\"") != std::string::npos);
+
+        // Drop Collectibles on Player: every drop row is the same safe no-op, each with its own log line.
+        std::vector<std::string> drops;
+        for (const char* c : vc::kCollectibleCategories) {
+            drops.push_back(vc::DropCollectibleLabel(c));
+        }
+        drops.push_back(vc::kDropAllCollectibles);
+        CHECK(drops.size() == std::size(vc::kCollectibleCategories) + 1);
+        CHECK(drops[1] == "Drop Flamingos on Me");
+        for (const std::string& label : drops) {
+            vc::SandboxCommand d = Cmd(vc::SandboxCmd::PendingOpcode);
+            d.text = label;
+            const int at = world.nativeCalls;
+            sb.Tick(&host, 0u, {}, { d }, 0.016f);
+            CHECK(world.nativeCalls - at == perTick);
+            CHECK(sb.Snapshot().status == label + ": [Pending VISE Opcode], nothing was sent");
+            CHECK(world.log.find("VImenu pending: \"" + label + "\"") != std::string::npos);
+        }
+
+        // Quick-Search finds the drop rows among the Collectibles page's other rows.
+        std::vector<std::string> page;
+        for (const char* c : vc::kCollectibleCategories) {
+            page.push_back(std::string("Pull ") + c + " to Me");
+        }
+        page.insert(page.end(), drops.begin(), drops.end());
+        const std::vector<size_t> all = vc::RankMatches("drop all", page, 10);
+        CHECK(!all.empty() && page[all.front()] == vc::kDropAllCollectibles);
+        const std::vector<size_t> flam = vc::RankMatches("drop flam", page, 10);
+        CHECK(!flam.empty() && page[flam.front()] == "Drop Flamingos on Me");
+        CHECK(vc::RankMatches("drop", page, 20).size() == drops.size());
     }
 }
 

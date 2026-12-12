@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.2.0-rc.2] - 2026-12-12
+
+> **Release candidate: unit-tested only, not yet verified in-game.** It builds cleanly and passes the self-tests, but neither this candidate nor 1.2.0-rc.1 below has been tried in a running game yet. Use v1.1.0 if you need a known-good build.
+
+Everything in 1.2.0-rc.1 below, plus:
+
+### Added
+- **Drop Collectibles on Player** on the Collectibles page: one row per collectible category (Trading Cards, Flamingos, Watches, Underwater Items, Buried Treasure, Books & Magazines) and **Drop All Collectibles on Me**. Quick-Search (`F3` / `Y`) finds them. Until the collectibles' pickup models are in the VISE headers they are `[Pending VISE Opcode]` rows: selecting one writes a `VImenu pending: ...` line to the host log and sends nothing to the game.
+
 ## [1.2.0-rc.1] - 2026-12-12
 
 > **Release candidate: unit-tested only, not yet verified in-game.** Every change below builds cleanly and passes the self-tests, but none of it has been tried in a running game yet. Expect bugs, especially in vehicle seating, Switch Protagonist and Bodyguards. Use v1.1.0 if you need a known-good build.
