@@ -1367,28 +1367,33 @@ void Render(bool* open, Config& config) {
             closeHint += " / " + WideToAscii(FriendlyPadName(config.controls.padChordMod)) + "+" +
                          WideToAscii(FriendlyPadName(config.controls.padToggleMenu));
         }
-        const std::string legend =
-            "] Navigate | [ENTER] Select | [ESC / BACKSPACE] Back | [" + closeHint + "] Close";
+        // Two legend lines so the bar keeps the panel's width; each line still shrinks if a long key name needs it.
+        const std::string legend = "] Navigate | [ENTER] Select";
+        const std::string legend2 = "[ESC / BACKSPACE] Back | [" + closeHint + "] Close";
         const float footFontSize = 16.0f * s;
         const float footPadX = 16.0f * s;
         const float footPadY = 8.0f * s;
+        const float lineGap = 2.0f * s;
         const float counterW = TextW(g_body, footFontSize, counter);
         const float arrowsW = footFontSize * (0.42f * 2.0f + 0.12f) + 2.0f * s;
         const float naturalLegendW =
             TextW(g_body, footFontSize, "[") + arrowsW + TextW(g_body, footFontSize, legend.c_str());
+        const float naturalLegend2W = TextW(g_body, footFontSize, legend2.c_str());
         const float creditSize = 12.0f * s;
         const float creditGap = 3.0f * s;
-        const float desiredW =
-            std::max({ panelW, TextW(g_body, creditSize, pev::kBanner) + footPadX * 2.0f,
-                       hints ? naturalLegendW + counterW + footPadX * 2.0f + 22.0f * s : 0.0f });
+        const float desiredW = std::max(panelW, TextW(g_body, creditSize, pev::kBanner) + footPadX * 2.0f);
         const float footW = std::min(displayW - margin * 2.0f, desiredW);
-        const float footH = (hints ? footFontSize + creditGap : 0.0f) + creditSize + footPadY * 2.0f;
+        const float footH =
+            (hints ? footFontSize * 2.0f + lineGap + creditGap : 0.0f) + creditSize + footPadY * 2.0f;
         const float footX = (config.position % 2 == 0)
                                 ? panelTop.x
                                 : std::max(margin, panelTop.x + panelW - footW);
         const float footY = std::min(displayH - footH - 8.0f * s, panelBottom + 8.0f * s);
         const float maxLegendW = std::max(40.0f, footW - footPadX * 2.0f - counterW - 14.0f * s);
         const float legendSize = std::min(footFontSize, footFontSize * maxLegendW / std::max(1.0f, naturalLegendW));
+        const float maxLegend2W = std::max(40.0f, footW - footPadX * 2.0f);
+        const float legend2Size =
+            std::min(footFontSize, footFontSize * maxLegend2W / std::max(1.0f, naturalLegend2W));
 
         ImGui::SetNextWindowPos(ImVec2(std::round(footX), std::round(footY)), ImGuiCond_Always);
         ImGui::SetNextWindowSize(ImVec2(std::round(footW), std::round(footH)), ImGuiCond_Always);
@@ -1405,6 +1410,8 @@ void Render(bool* open, Config& config) {
                 lx += TextW(g_body, legendSize, "[") + 1.0f * s;
                 lx += UpDownArrows(fdl, ImVec2(lx, ly), legendSize, kColLavender) + 1.0f * s;
                 fdl->AddText(g_body, legendSize, ImVec2(lx, ly), kColLavender, legend.c_str());
+                const float ly2 = f.y + footPadY + footFontSize + lineGap + (footFontSize - legend2Size) * 0.5f;
+                fdl->AddText(g_body, legend2Size, ImVec2(f.x + footPadX, ly2), kColLavender, legend2.c_str());
                 fdl->AddText(g_body, footFontSize, ImVec2(f.x + footW - footPadX - counterW, f.y + footPadY),
                              kColLavender, counter);
             }
