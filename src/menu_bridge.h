@@ -25,7 +25,7 @@ SandboxToggles GetToggles();
 void SetToggles(const SandboxToggles& toggles);
 void Send(SandboxCommand cmd);
 
-// Free-fly: F6 flips the noclip toggle; the render thread feeds the current stick / key state.
+// Free-fly: Ctrl+Shift+N flips the noclip toggle; the render thread feeds the current stick / key state.
 void ToggleNoclip();
 void SetNoclipInput(const NoclipInput& in);
 

@@ -6,7 +6,7 @@
 |---|---|
 | `dllmain.cpp` | `InitializeASI` export; pins the module and waits for Direct3D 12 and a window before hooking |
 | `backend.cpp` | `IGameBackend`: VISE and Standalone ASI runtimes, `DetectRuntime`, the `vise_plugin_init` / `vise_plugin_shutdown` exports |
-| `dxgi_hook.cpp` | DXGI/D3D12 hooks, the ImGui frame, the `F8` / pad-chord toggle, and `ResetForDeviceLost` |
+| `dxgi_hook.cpp` | DXGI/D3D12 hooks, the ImGui frame, the `F7` / pad-chord toggle, and `ResetForDeviceLost` |
 | `input.cpp` | Blocks game input while the menu is open; menu navigation (`MenuNavTracker`) |
 | `menu.cpp` | The ImGui vertical trainer menu (render thread): drawn banner, main page with seven categories plus quick toggles, drill-down pages |
 | `menu_bridge.cpp` | Mailbox between the render thread and the script thread; saved locations |

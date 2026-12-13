@@ -45,22 +45,22 @@ Download `VImenu-v<version>-win64.zip` from [Releases](https://github.com/PEVsuf
 
 1. Put [Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader) (x64) in the game's root folder, named `dinput8.dll`, `winmm.dll` or `version.dll`.
 2. Put `VImenu.asi` in the root folder, `plugins/` or `scripts/`.
-3. Start the game and press `F8`.
+3. Start the game and press `F7`.
 
 ### VISE / Vice Mods VI setup
 
 1. Install VISE.
 2. Put `VImenu.asi` in `plugins/`, or install it with your mod manager.
-3. Start the game and press `F8`.
+3. Start the game and press `F7`.
 
-`VImenu.ini` and `VImenuWaypoints.ini` are created beside `VImenu.asi`. `VImenu.ini` is hot-reloaded.
+`VImenu.ini` and `VImenuWaypoints.ini` live in `%LOCALAPPDATA%\ViceSuite\VImenu\` (nothing is written to the game folder). Existing copies beside `VImenu.asi` are copied there once on first run and otherwise only read. `VImenu.ini` is hot-reloaded.
 
 ## Controls
 
 | Action | Keyboard / mouse | Controller |
 |---|---|---|
-| Open / close the menu | `F8` (ignored while `Alt` is held) | `RB + X` (`R1 + Square`) |
-| Toggle noclip (menu closed) | `F6` | n/a |
+| Open / close the menu | `F7` (ignored while `Alt` is held) | `RB + X` (`R1 + Square`) |
+| Toggle noclip (menu closed) | `Ctrl+Shift+N` | n/a |
 | Fly while in noclip | `WASD`, `Space` up, `Shift` down, `Ctrl` boost | Left stick, `RT` up, `LT` down, `L3` boost |
 | Move selection | `Up` / `Down`, mouse hover | D-Pad Up / Down |
 | Open a category / run / toggle | `Enter`, left click | `A` |
@@ -74,7 +74,7 @@ While the menu is open, `Esc` only goes back in the menu and never reaches the g
 
 ## Troubleshooting
 
-- **No menu:** check that your loader actually loads `VImenu.asi` (it writes `VImenu.ini` beside itself once the game window is up).
+- **No menu:** check that your loader actually loads `VImenu.asi` (it writes `%LOCALAPPDATA%\ViceSuite\VImenu\VImenu.ini` once the game window is up).
 - **`0x887A0005` (`DXGI_ERROR_DEVICE_REMOVED`):** the overlay releases its D3D12 resources and re-initializes when the game recreates its swap chain.
 
 ## Building from source

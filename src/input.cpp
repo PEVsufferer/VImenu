@@ -1,5 +1,7 @@
 #include "input.h"
 
+#include "vicesuite.h"
+
 #include <MinHook.h>
 #include <Xinput.h>
 
@@ -51,12 +53,13 @@ int TapBit(uint32_t vk) {
 }
 
 // Menu toggle: keyboard key, and the pad chord (held modifier + pressed button).
-std::atomic<uint32_t> g_hkMenuVk{ VK_F8 };
+std::atomic<uint32_t> g_hkMenuVk{ VK_F7 };
 std::atomic<uint16_t> g_padChordMod{ XINPUT_GAMEPAD_RIGHT_SHOULDER };
 std::atomic<uint16_t> g_padChordKey{ XINPUT_GAMEPAD_X };
 
 bool g_unicodeWnd = true;
 std::atomic<WNDPROC> g_origWndProc{ nullptr };
+HWND g_subclassedHwnd = nullptr;
 
 GetAsyncKeyStateFn g_oGetAsyncKeyState = nullptr;
 GetKeyStateFn g_oGetKeyState = nullptr;
@@ -447,6 +450,8 @@ ScopedPassthrough::~ScopedPassthrough() {
 }
 
 bool Install(HWND gameHwnd) {
+    // Other ViceSuite overlays subclass the same window and hook the same user32 exports.
+    const vicesuite::ScopedLock installLock(vicesuite::kWndProcLock);
     HookApi("GetAsyncKeyState", &hkGetAsyncKeyState, g_oGetAsyncKeyState);
     HookApi("GetKeyState", &hkGetKeyState, g_oGetKeyState);
     HookApi("GetKeyboardState", &hkGetKeyboardState, g_oGetKeyboardState);
@@ -471,12 +476,25 @@ bool Install(HWND gameHwnd) {
         return false;
     }
     g_origWndProc.store(reinterpret_cast<WNDPROC>(prev));
+    g_subclassedHwnd = gameHwnd;
     return true;
 }
 
 void Shutdown() {
     g_shutdown.store(true);
     g_uiOpen.store(false);
+    // Unlink only while we are still the top of the chain; if a later subclass sits on us, restoring would
+    // cut it out, so hkWndProc stays in place as a pure pass-through (g_shutdown) instead.
+    const HWND h = g_subclassedHwnd;
+    if (h && IsWindow(h)) {
+        const LONG_PTR self = reinterpret_cast<LONG_PTR>(&hkWndProc);
+        const LONG_PTR orig = reinterpret_cast<LONG_PTR>(g_origWndProc.load());
+        const LONG_PTR top = g_unicodeWnd ? GetWindowLongPtrW(h, GWLP_WNDPROC) : GetWindowLongPtrA(h, GWLP_WNDPROC);
+        if (top == self && orig) {
+            g_unicodeWnd ? SetWindowLongPtrW(h, GWLP_WNDPROC, orig) : SetWindowLongPtrA(h, GWLP_WNDPROC, orig);
+        }
+    }
+    g_subclassedHwnd = nullptr;
 }
 
 void SetHotkeys(const Config& cfg) {
@@ -518,8 +536,8 @@ void DrainUiMessages(UiMessageFn handler) {
 }
 
 bool RealKeyDown(uint32_t vk) {
-    const auto fn = g_oGetAsyncKeyState ? g_oGetAsyncKeyState : &::GetAsyncKeyState;
-    return (fn(static_cast<int>(vk)) & 0x8000) != 0;
+    // Straight from win32u: unfiltered even when another mod's GetAsyncKeyState detour sits in front of ours.
+    return vicesuite::RawKeyDown(static_cast<int>(vk));
 }
 
 void ReleaseHeldBack() {

@@ -10,8 +10,9 @@
 namespace vc {
 
 struct ControlsConfig {
-    uint32_t keyToggleMenu = VK_F8;   // keyboard toggle (VK_*)
-    uint32_t keyNoclip = VK_F6;       // free-fly toggle with the menu closed
+    uint32_t keyToggleMenu = VK_F7;   // keyboard toggle (VK_*)
+    uint32_t keyNoclip = 'N';         // free-fly toggle with the menu closed ...
+    int noclipMods = 3;               // ... held with exactly these modifiers: 1 Ctrl + 2 Shift + 4 Alt
     uint32_t padChordMod = 0x0200;    // XINPUT_GAMEPAD_RIGHT_SHOULDER (RB / R1)
     uint32_t padToggleMenu = 0x4000;  // XINPUT_GAMEPAD_X (X / Square), pressed while holding padChordMod
     bool operator==(const ControlsConfig&) const = default;
@@ -40,17 +41,17 @@ struct ThemePreset {
 };
 inline constexpr int kThemeCustom = 4;
 inline constexpr ThemePreset kThemePresets[] = {
-    { "Synthwave Neon", { 255, 42, 133 }, { 0, 229, 255 } },
+    { "ViceSuite", { 255, 42, 133 }, { 41, 194, 255 } },  // #FF2A85 / #29C2FF
     { "Vice Sunset", { 255, 105, 60 }, { 255, 205, 90 } },
     { "Midnight Cyan", { 0, 170, 235 }, { 140, 110, 255 } },
     { "Monochrome Carbon", { 105, 105, 118 }, { 205, 205, 215 } },
-    { "Custom", { 255, 42, 133 }, { 0, 229, 255 } },
+    { "Custom", { 255, 42, 133 }, { 41, 194, 255 } },
 };
 
 struct ThemeConfig {
     int preset = 0;  // index into kThemePresets; kThemeCustom once a channel is tweaked
     uint8_t primary[3] = { 255, 42, 133 };
-    uint8_t secondary[3] = { 0, 229, 255 };
+    uint8_t secondary[3] = { 41, 194, 255 };
     bool operator==(const ThemeConfig&) const = default;
 };
 void ApplyThemePreset(ThemeConfig& t, int preset);

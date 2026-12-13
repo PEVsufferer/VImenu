@@ -53,20 +53,20 @@ struct RowDef {
     std::function<void(const RowInput&)> act;
 };
 
-// Retro-synthwave palette.
-ImU32 kColPanel = IM_COL32(14, 12, 22, 232);                // dark translucent charcoal-plum, alpha follows Background Opacity
-constexpr ImU32 kColRow = IM_COL32(20, 17, 30, 232);
-ImU32 kColIndexBar = IM_COL32(5, 4, 10, 245);
-ImU32 kColFooter = IM_COL32(10, 10, 16, 228);
-ImU32 kColMagenta = IM_COL32(200, 32, 154, 255);            // #C8209A primary accent (theme)
-ImU32 kColCyan = IM_COL32(0, 229, 255, 255);                // secondary accent (theme)
+// ViceSuite palette: navy #0A0D18 panels, magenta #FF2A85 selection, sky #29C2FF accents, gold #FFB02E sun.
+ImU32 kColPanel = IM_COL32(10, 13, 24, 228);                // deep smoked navy, alpha follows Background Opacity
+constexpr ImU32 kColRow = IM_COL32(16, 20, 36, 232);
+ImU32 kColIndexBar = IM_COL32(6, 8, 15, 245);
+ImU32 kColFooter = IM_COL32(8, 10, 19, 228);
+ImU32 kColMagenta = IM_COL32(255, 42, 133, 255);            // #FF2A85 primary accent (theme)
+ImU32 kColCyan = IM_COL32(41, 194, 255, 255);               // #29C2FF secondary accent (theme)
 constexpr ImU32 kColGreen = IM_COL32(52, 232, 112, 255);    // vibrant green pill
 constexpr ImU32 kColGreenText = IM_COL32(6, 36, 16, 255);
 constexpr ImU32 kColWhite = IM_COL32(255, 255, 255, 255);
 constexpr ImU32 kColLavender = IM_COL32(215, 212, 228, 255);
 constexpr ImU32 kColSlate = IM_COL32(158, 158, 172, 255);
-ImU32 kColSelectL = IM_COL32(200, 32, 154, 245);            // #C8209A
-ImU32 kColSelectR = IM_COL32(186, 26, 144, 245);
+ImU32 kColSelectL = IM_COL32(255, 42, 133, 245);            // #FF2A85
+ImU32 kColSelectR = IM_COL32(230, 30, 116, 245);
 constexpr ImU32 kColInk = IM_COL32(24, 8, 42, 255);         // silhouettes and text outlines
 constexpr ImU32 kColDash = IM_COL32(150, 146, 168, 130);
 constexpr float kFontSize = 18.0f;
@@ -114,20 +114,13 @@ void ApplyTheme(const Config& cfg) {
     const auto& p = cfg.theme.primary;
     const auto& q = cfg.theme.secondary;
     const int a = std::clamp(cfg.opacityPct, kOpacityMin, kOpacityMax) * 255 / 100;
-    const bool isDefaultSynth = (cfg.theme.preset == 0 && p[0] == 255 && p[1] == 42 && p[2] == 133);
-    if (isDefaultSynth) {
-        kColMagenta = IM_COL32(200, 32, 154, 255);          // #C8209A
-        kColSelectL = IM_COL32(200, 32, 154, 245);
-        kColSelectR = IM_COL32(184, 26, 142, 245);
-    } else {
-        kColMagenta = IM_COL32(p[0], p[1], p[2], 255);
-        kColSelectL = IM_COL32(p[0], p[1], p[2], 240);
-        kColSelectR = IM_COL32((p[0] + 81) / 2, (p[1] + 54) / 2, std::min(255, (p[2] + 259) / 2), 240);
-    }
+    kColMagenta = IM_COL32(p[0], p[1], p[2], 255);
+    kColSelectL = IM_COL32(p[0], p[1], p[2], 245);
+    kColSelectR = IM_COL32(p[0] * 9 / 10, p[1] * 7 / 10, p[2] * 7 / 8, 245);  // same hue, a shade deeper
     kColCyan = IM_COL32(q[0], q[1], q[2], 255);
-    kColPanel = IM_COL32(14, 12, 22, std::min(240, a));
-    kColIndexBar = IM_COL32(5, 4, 10, std::min(255, a + 10));
-    kColFooter = IM_COL32(10, 10, 16, std::min(238, a));
+    kColPanel = IM_COL32(10, 13, 24, std::min(240, a));
+    kColIndexBar = IM_COL32(6, 8, 15, std::min(255, a + 10));
+    kColFooter = IM_COL32(8, 10, 19, std::min(238, a));
 }
 
 void ApplyConfigEffects(const Config& cfg) {
@@ -356,7 +349,7 @@ void BuildSettingsRows(std::vector<RowDef>& rows, Config& cfg) {
     rows.push_back(KeyRow("Menu Toggle Key", cfg.controls.keyToggleMenu, Capture::Menu,
                           "A, then press any key (Esc or Backspace cancels). Saved at once. Held Alt never triggers it."));
     rows.push_back(KeyRow("Noclip Toggle Key", cfg.controls.keyNoclip, Capture::Noclip,
-                          "A, then press any key (Esc or Backspace cancels). Toggles free-fly with the menu closed."));
+                          "A, then press any key (Esc or Backspace cancels). Held with key_noclip_mods (default Ctrl+Shift); menu closed."));
     const int combo = PadComboIndex(cfg.controls);
     const int count = static_cast<int>(std::size(kPadCombos));
     RowDef pad = Value("Controller Combo", std::string("< ") + (combo >= 0 ? kPadCombos[combo].name : "Custom") + " >",
@@ -468,7 +461,7 @@ std::vector<RowDef> BuildRows(SandboxToggles& t, const SandboxSnapshot& snap) {
                                   "The player never ragdolls and is never thrown through the windscreen."));
             rows.push_back(Toggle("Noclip / Free-Fly", t.noclip,
                                   "Fly through everything: WASD or left stick, Space / RT up, Shift / LT down, "
-                                  "Ctrl / L3 boost. F6 toggles it with the menu closed."));
+                                  "Ctrl / L3 boost. Ctrl+Shift+N toggles it with the menu closed."));
             rows.push_back(Action("Clean Player", "RUN", "Removes blood and wetness from the player.",
                                   [] { Send(SandboxCmd::CleanPlayer); }));
             rows.push_back(Action("Heal & Refill Armour", "RUN", "Restores full health and armour on every body zone.",
@@ -842,14 +835,14 @@ float Pill(ImDrawList* dl, float rightX, float midY, float fontSize, const char*
         for (int i = 2; i >= 1; --i) {
             const float g = static_cast<float>(i) * 1.8f * s;
             const ImU32 gc = (glowCol & 0x00FFFFFFu) | (static_cast<ImU32>(36 * (3 - i)) << IM_COL32_A_SHIFT);
-            dl->AddRect(ImVec2(a.x - g, a.y - g), ImVec2(b.x + g, b.y + g), gc, h * 0.5f + g, 0, 2.0f * s);
+            dl->AddRect(ImVec2(a.x - g, a.y - g), ImVec2(b.x + g, b.y + g), gc, 3.0f * s + g, 0, 2.0f * s);
         }
     }
     if (fill != 0) {
-        dl->AddRectFilled(a, b, fill, h * 0.5f);
+        dl->AddRectFilled(a, b, fill, 3.0f * s);
     }
     if (border != 0) {
-        dl->AddRect(a, b, border, h * 0.5f, 0, std::max(1.0f, 1.5f * s));
+        dl->AddRect(a, b, border, 3.0f * s, 0, std::max(1.0f, 1.0f * s));
     }
     const float tx = a.x + (w - textW) * 0.5f;
     if (fill != 0 && border == 0) {
@@ -888,23 +881,23 @@ void Banner(ImDrawList* dl, ImVec2 a, ImVec2 b, float s, float roundTop) {
         const int v0 = dl->VtxBuffer.Size;
         dl->AddRectFilled(a, ImVec2(b.x, horizon), kColWhite, roundTop, ImDrawFlags_RoundCornersTop);
         ImGui::ShadeVertsLinearColorGradientKeepAlpha(dl, v0, dl->VtxBuffer.Size, a, ImVec2(a.x, horizon),
-                                                      IM_COL32(22, 166, 192, 255), IM_COL32(240, 104, 170, 255));
+                                                      IM_COL32(10, 13, 24, 255), IM_COL32(255, 112, 143, 255));
     }
-    dl->AddRectFilledMultiColor(ImVec2(a.x, horizon), b, IM_COL32(240, 104, 170, 255), IM_COL32(240, 100, 172, 255),
-                                IM_COL32(72, 20, 96, 255), IM_COL32(72, 20, 96, 255));
+    dl->AddRectFilledMultiColor(ImVec2(a.x, horizon), b, IM_COL32(255, 112, 143, 255), IM_COL32(255, 112, 143, 255),
+                                IM_COL32(58, 16, 62, 255), IM_COL32(58, 16, 62, 255));
 
     // Retro golden-yellow to warm-orange sun centered behind the logo.
     const ImVec2 sun(a.x + w * 0.50f, a.y + h * 0.45f);
     const float r = h * 0.35f;
-    dl->AddCircleFilled(sun, r * 1.12f, IM_COL32(255, 224, 128, 48), 64);
-    dl->AddCircleFilled(sun, r, IM_COL32(255, 162, 74, 255), 64);
+    dl->AddCircleFilled(sun, r * 1.12f, IM_COL32(255, 176, 46, 56), 64);
+    dl->AddCircleFilled(sun, r, IM_COL32(255, 42, 133, 255), 64);
     dl->PushClipRect(a, ImVec2(b.x, sun.y + r * 0.05f), true);
-    dl->AddCircleFilled(sun, r, IM_COL32(255, 240, 120, 255), 64);
+    dl->AddCircleFilled(sun, r, IM_COL32(255, 176, 46, 255), 64);
     dl->PopClipRect();
     for (int i = 0; i < 4; ++i) {
         const float y = sun.y + r * (0.22f + 0.18f * static_cast<float>(i));
         dl->AddRectFilled(ImVec2(sun.x - r, y), ImVec2(sun.x + r, y + (1.2f + 1.0f * static_cast<float>(i)) * s),
-                          IM_COL32(232, 92, 164, 190));
+                          IM_COL32(255, 112, 143, 200));
     }
 
     // Distant & foreground city skyline with subtle glowing window dots.
@@ -950,8 +943,8 @@ void Banner(ImDrawList* dl, ImVec2 a, ImVec2 b, float s, float roundTop) {
     const ImVec2 tp(a.x + (w - tw) * 0.5f, a.y + h * 0.02f);
     for (int pass = 0; pass < 3; ++pass) {
         const float off = (pass == 0 ? 5.2f : (pass == 1 ? 3.2f : 1.9f)) * s;
-        const ImU32 col = pass == 0 ? IM_COL32(0, 230, 255, 80)
-                        : pass == 1 ? IM_COL32(84, 248, 255, 165)
+        const ImU32 col = pass == 0 ? IM_COL32(41, 194, 255, 80)
+                        : pass == 1 ? IM_COL32(110, 214, 255, 165)
                                     : kColInk;
         for (int i = 0; i < 12; ++i) {
             const float ang = static_cast<float>(i) * 0.523599f;
@@ -963,7 +956,7 @@ void Banner(ImDrawList* dl, ImVec2 a, ImVec2 b, float s, float roundTop) {
     dl->AddText(g_script, titleSize, ImVec2(tp.x + std::max(0.9f, 1.1f * s), tp.y), kColWhite, title);
     dl->AddText(g_script, titleSize, ImVec2(tp.x + std::max(0.4f, 0.5f * s), tp.y + 0.5f * s), kColWhite, title);
     ImGui::ShadeVertsLinearColorGradientKeepAlpha(dl, vtx0, dl->VtxBuffer.Size, tp, ImVec2(tp.x, tp.y + titleSize),
-                                                  IM_COL32(255, 140, 228, 255), IM_COL32(214, 28, 148, 255));
+                                                  IM_COL32(255, 150, 196, 255), IM_COL32(255, 42, 133, 255));
 
     // Centered white "v<version> • SANDBOX" subtitle.
     const float subSize = h * 0.145f;
@@ -977,7 +970,7 @@ void Banner(ImDrawList* dl, ImVec2 a, ImVec2 b, float s, float roundTop) {
     BoldText(dl, g_body, subSize, sp, kColWhite, sub);
 
     dl->PopClipRect();
-    dl->AddRectFilled(ImVec2(a.x, b.y - 2.0f * s), b, IM_COL32(180, 42, 175, 220));
+    dl->AddRectFilledMultiColor(ImVec2(a.x, b.y - 2.0f * s), b, kColMagenta, kColCyan, kColCyan, kColMagenta);
 }
 
 void TextBox(const char* id, const char* hint, char* buf, size_t size, float x, float w, float s,
@@ -1134,7 +1127,7 @@ void Render(bool* open, Config& config) {
     const float pillSize = 15.0f * s;
     const float pillMinW = std::round(92.0f * s);
     const float smallSize = 15.5f * s;
-    const float panelRound = 8.0f * s;
+    const float panelRound = 3.0f * s;
 
     const float unit = displayH / 1080.0f;  // offsets are pixels at 1080p
     const float margin = std::round(28.0f * s);
@@ -1263,11 +1256,11 @@ void Render(bool* open, Config& config) {
             float rightW = 0.0f;
             switch (rd.badge) {
                 case Badge::On:
-                    rightW = Pill(dl, rMax.x - padX, midY, pillSize, "ENABLED", kColGreen, 0, kColGreenText, s,
+                    rightW = Pill(dl, rMax.x - padX, midY, pillSize, "[ ENABLED ]", kColGreen, 0, kColGreenText, s,
                                   kColGreen, pillMinW);
                     break;
                 case Badge::Off:
-                    rightW = Pill(dl, rMax.x - padX, midY, pillSize, "DISABLED", IM_COL32(18, 16, 26, 200),
+                    rightW = Pill(dl, rMax.x - padX, midY, pillSize, "[ DISABLED ]", IM_COL32(10, 13, 24, 210),
                                   IM_COL32(130, 128, 145, 220), isSel ? kColWhite : kColSlate, s, 0, pillMinW);
                     break;
                 case Badge::Action:

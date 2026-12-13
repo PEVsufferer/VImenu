@@ -4,6 +4,7 @@
 #include "input.h"
 #include "menu.h"
 #include "menu_bridge.h"
+#include "vicesuite.h"
 #include "vtable_indices.h"
 
 #include <MinHook.h>
@@ -126,7 +127,7 @@ struct SrvDescriptorAllocator {
 };
 
 // Module & configuration (render thread, under g_renderMutex)
-std::filesystem::path g_moduleDir;
+std::filesystem::path g_dataDir;
 Config g_config{};
 ULONGLONG g_lastIniCheckTick = 0;
 FILETIME g_lastIniWriteTime{};
@@ -177,7 +178,7 @@ SrvDescriptorAllocator g_srvAlloc;
 
 bool GetIniWriteTime(FILETIME& outFt) {
     WIN32_FILE_ATTRIBUTE_DATA fad{};
-    if (!GetFileAttributesExW(GetIniPath(g_moduleDir).c_str(), GetFileExInfoStandard, &fad)) {
+    if (!GetFileAttributesExW(GetIniPath(g_dataDir).c_str(), GetFileExInfoStandard, &fad)) {
         return false;
     }
     outFt = fad.ftLastWriteTime;
@@ -200,7 +201,7 @@ void PollIniHotReload() {
     FILETIME ft{};
     if (GetIniWriteTime(ft) && CompareFileTime(&ft, &g_lastIniWriteTime) != 0) {
         g_lastIniWriteTime = ft;
-        ApplyConfig(LoadOrCreateConfig(g_moduleDir));
+        ApplyConfig(LoadOrCreateConfig(g_dataDir));
     }
 }
 
@@ -217,7 +218,7 @@ void SetMenuOpen(bool open) {
     Input::SetUiOpen(open);
 }
 
-// F8 (keyboard, polled through the GetAsyncKeyState trampoline so it works even for games
+// F7 (keyboard, polled through the GetAsyncKeyState trampoline so it works even for games
 // that use RIDEV_NOLEGACY) or the pad chord (default RB + X) toggles the menu. Alt held = ignored.
 void PollMenuToggle(bool focused, bool textInputActive) {
     const uint32_t vk = g_config.controls.keyToggleMenu;
@@ -368,11 +369,7 @@ void ResetForDeviceLost(bool deviceRemoved) {
         g_commandQueue.Reset();
         g_queueCaptured.store(false, std::memory_order_release);
     }
-    if (!g_shuttingDown.load(std::memory_order_acquire) &&
-        g_hooksInstalled.load(std::memory_order_acquire) &&
-        g_executeCmdListsTarget) {
-        MH_EnableHook(g_executeCmdListsTarget);
-    }
+    // Clearing g_queueCaptured re-arms capture; the hook itself stays enabled for the process lifetime.
 }
 
 bool InitializeRenderState(IDXGISwapChain3* swapChain, ID3D12Device* device) {
@@ -443,9 +440,9 @@ bool InitializeRenderState(IDXGISwapChain3* swapChain, ID3D12Device* device) {
         Input::SetHotkeys(g_config);
         Input::Install(g_gameHwnd);
         // First frame: the exe is fully unpacked now, so AOB scans see real code.
-        MenuBridge::Initialize(g_moduleDir);
+        MenuBridge::Initialize(g_dataDir);
         MenuBridge::ApplyStartupDefaults(g_config);
-        Menu::SetModuleDir(g_moduleDir);
+        Menu::SetModuleDir(g_dataDir);
         if (g_config.startOpen) {
             SetMenuOpen(true);
         }
@@ -579,7 +576,12 @@ void STDMETHODCALLTYPE hkExecuteCommandLists(
     UINT NumCommandLists,
     ID3D12CommandList* const* ppCommandLists) {
 
-    if (!g_queueCaptured.load(std::memory_order_acquire) && !g_shuttingDown.load(std::memory_order_acquire)) {
+    // Once captured this is a pure pass-through. The hook is never disabled: MH_DisableHook would restore
+    // the bytes MinHook saw at create time and wipe any detour another mod stacked on top since.
+    if (g_queueCaptured.load(std::memory_order_acquire)) {
+        return g_oExecuteCommandLists(pQueue, NumCommandLists, ppCommandLists);
+    }
+    if (!g_shuttingDown.load(std::memory_order_acquire)) {
         ID3D12Device* expectedDevice = g_deviceRaw.load(std::memory_order_acquire);
         if (expectedDevice && pQueue && pQueue->GetDesc().Type == D3D12_COMMAND_LIST_TYPE_DIRECT) {
             ComPtr<ID3D12Device> queueDevice;
@@ -615,11 +617,7 @@ void OnPresent(IDXGISwapChain* pSwapChain, UINT Flags) {
             SUCCEEDED(dev->GetDeviceRemovedReason())) {
             g_deviceRaw.store(dev.Get(), std::memory_order_release);
             if (g_queueCaptured.load(std::memory_order_acquire) && g_commandQueue) {
-                if (InitializeRenderState(sc3.Get(), dev.Get())) {
-                    if (g_executeCmdListsTarget) {
-                        MH_DisableHook(g_executeCmdListsTarget);
-                    }
-                } else {
+                if (!InitializeRenderState(sc3.Get(), dev.Get())) {
                     ResetForDeviceLost(FAILED(dev->GetDeviceRemovedReason()));
                 }
             }
@@ -633,8 +631,10 @@ void OnPresent(IDXGISwapChain* pSwapChain, UINT Flags) {
         const bool textInputActive =
             g_menuOpen && ImGui::GetCurrentContext() != nullptr && ImGui::GetIO().WantTextInput;
         PollMenuToggle(focused, textInputActive);
-        // F6 flips free-fly while the menu is closed; the sticks / keys feed it only then.
-        if (g_noclipHotkey.Update(focused && Input::RealKeyDown(g_config.controls.keyNoclip), !g_menuOpen)) {
+        // Ctrl+Shift+N flips free-fly while the menu is closed; the sticks / keys feed it only then.
+        if (g_noclipHotkey.Update(
+                focused && vicesuite::ChordDown(g_config.controls.keyNoclip, static_cast<unsigned>(g_config.controls.noclipMods)),
+                !g_menuOpen)) {
             MenuBridge::ToggleNoclip();
         }
         const SandboxToggles toggles = MenuBridge::GetToggles();
@@ -840,8 +840,11 @@ bool ResolveDummyVtableAddresses() {
 } // namespace
 
 void Install(HMODULE hModule) {
-    g_moduleDir = GetModuleDirectory(hModule);
-    g_config = LoadOrCreateConfig(g_moduleDir);
+    // Everything VImenu writes lives in %LOCALAPPDATA%\ViceSuite\VImenu; copies beside the .asi are only read, once.
+    const std::filesystem::path moduleDir = GetModuleDirectory(hModule);
+    vicesuite::DataFile(moduleDir, L"VImenu", L"VImenuWaypoints.ini");
+    g_dataDir = vicesuite::DataFile(moduleDir, L"VImenu", L"VImenu.ini").parent_path();
+    g_config = LoadOrCreateConfig(g_dataDir);
     GetIniWriteTime(g_lastIniWriteTime);
     g_lastIniCheckTick = GetTickCount64();
 
@@ -849,6 +852,8 @@ void Install(HMODULE hModule) {
         return;
     }
 
+    // Create+enable must not interleave with another ViceSuite DLL patching the same prologues.
+    const vicesuite::ScopedLock hookLock(vicesuite::kD3D12HookLock);
     if (MH_Initialize() != MH_OK) {
         return;
     }

@@ -12,6 +12,7 @@
 #include "rage/vise_sdk.h"
 #include "sandbox.h"
 #include "search.h"
+#include "vicesuite.h"
 #include "waypoints.h"
 
 #include <bit>
@@ -1074,6 +1075,25 @@ void TestWaypointsPersistence() {
     std::filesystem::remove_all(dir);
 }
 
+// The data dir lives under LOCALAPPDATA and is seeded once from a copy beside the .asi, which is never written.
+void TestSuiteDataDir() {
+    const std::filesystem::path root = TempDir(L"vimenu_tests_lad");
+    const std::filesystem::path game = TempDir(L"vimenu_tests_game");
+    wchar_t saved[MAX_PATH]{};
+    const DWORD had = GetEnvironmentVariableW(L"LOCALAPPDATA", saved, MAX_PATH);
+    SetEnvironmentVariableW(L"LOCALAPPDATA", root.c_str());
+    WriteText(game / L"VImenu.ini", "[hud]\nopacity=70\n");
+    const std::filesystem::path p = vicesuite::DataFile(game, L"VImenu", L"VImenu.ini");
+    CHECK(p == root / L"ViceSuite" / L"VImenu" / L"VImenu.ini" && std::filesystem::exists(p));
+    CHECK(vc::LoadOrCreateConfig(p.parent_path()).opacityPct == 70);  // old settings carried over
+    WriteText(game / L"VImenu.ini", "[hud]\nopacity=40\n");
+    CHECK(vicesuite::DataFile(game, L"VImenu", L"VImenu.ini") == p);
+    CHECK(vc::LoadOrCreateConfig(p.parent_path()).opacityPct == 70);  // seeded once, then the data copy wins
+    CHECK(vicesuite::DataFile(game, L"VImenu", L"VImenuWaypoints.ini").parent_path() == p.parent_path() &&
+          !std::filesystem::exists(p.parent_path() / L"VImenuWaypoints.ini"));  // nothing to seed, nothing created
+    SetEnvironmentVariableW(L"LOCALAPPDATA", had ? saved : nullptr);
+}
+
 void TestConfig() {
     CHECK(vc::ParseKey(L"w") == 'W');
     CHECK(vc::ParseKey(L"F2") == VK_F2);
@@ -1093,8 +1113,9 @@ void TestConfig() {
     const vc::Config d{};
     CHECK(std::filesystem::exists(vc::GetIniPath(dir)) && vc::GetIniPath(dir).filename() == L"VImenu.ini");
     CHECK(Near(c.menuScale, 1.20f) && Near(c.menuScale, d.menuScale));
-    // F8 toggles the menu, F6 noclip; RB + X on the pad.
-    CHECK(c.controls.keyToggleMenu == VK_F8 && c.controls.keyNoclip == VK_F6 && c.controls.padChordMod == 0x0200 &&
+    // F7 toggles the menu, Ctrl+Shift+N noclip; RB + X on the pad.
+    CHECK(c.controls.keyToggleMenu == VK_F7 && c.controls.keyNoclip == 'N' && c.controls.noclipMods == 3 &&
+          c.controls.padChordMod == 0x0200 &&
           c.controls.padToggleMenu == 0x4000);
     CHECK(c == d);  // a freshly written INI loads back as the defaults
 
@@ -2907,6 +2928,7 @@ int main() {
     TestWardrobeGuardsCheats();
     TestSaveSafe();
     TestConfig();
+    TestSuiteDataDir();
     std::printf("%d/%d checks passed\n", g_checks - g_failures, g_checks);
     return g_failures;
 }
