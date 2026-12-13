@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.20)
 project(VImenu VERSION 1.2.0 LANGUAGES C CXX)
 
 # One version source: project(VERSION) (+ prerelease suffix) -> build/gen/version.h, used by code, version.rc and packaging.
-set(VIMENU_VERSION_SUFFIX "-rc.2")
+set(VIMENU_VERSION_SUFFIX "")
 configure_file(src/version.h.in "${CMAKE_CURRENT_BINARY_DIR}/gen/version.h" @ONLY)
 include_directories("${CMAKE_CURRENT_BINARY_DIR}/gen")
 

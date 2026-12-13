@@ -1,6 +1,6 @@
 <p align="center"><img src="assets/banner.png" alt="VImenu — part of ViceSuite" width="100%"></p>
 
-> Part of **ViceSuite**: [ViceASI](https://github.com/PEVsufferer/ViceASI) · [ViceCrash](https://github.com/PEVsufferer/ViceCrash) · [ViceMon](https://github.com/PEVsufferer/ViceMon) · [ViceCam](https://github.com/PEVsufferer/ViceCam) · **VImenu**. Settings and logs live in `%LOCALAPPDATA%\ViceSuite\VImenu\`.
+> Part of **[ViceSuite](https://github.com/PEVsufferer/ViceSuite)**: [ViceASI](https://github.com/PEVsufferer/ViceASI) · [ViceCrash](https://github.com/PEVsufferer/ViceCrash) · [ViceMon](https://github.com/PEVsufferer/ViceMon) · [ViceCam](https://github.com/PEVsufferer/ViceCam) · **VImenu**. Settings and logs live in `%LOCALAPPDATA%\ViceSuite\VImenu\`.
 
 # VImenu — Single-Player Mod Menu & Sandbox Trainer
 
@@ -103,6 +103,7 @@ The plugin is `build/Release/VImenu.asi`; the release zip lands in `dist/`. Desi
 | [ViceCrash](https://github.com/PEVsufferer/ViceCrash) | Crash catcher, D3D12 DRED GPU-fault analyzer and diagnostic viewer. |
 | [ViceMon](https://github.com/PEVsufferer/ViceMon) | In-process DirectX 12 performance overlay and FrameView-compatible CSV benchmarker. |
 | **[VImenu](https://github.com/PEVsufferer/VImenu)** (this repo) | Single-player, offline mod menu and trainer overlay for DirectX 12. |
+| [ViceSuite](https://github.com/PEVsufferer/ViceSuite) | Hub for all five: unified keymap, `%LOCALAPPDATA%\ViceSuite\` layout and the all-in-one bundle. |
 
 ## Credits & licenses
 
