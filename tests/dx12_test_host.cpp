@@ -1,8 +1,9 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // VImenuTestHost: a tiny DX12 "game" for testing VImenu live. Local builds only, never
 // packaged.
 //
 // It moves a camera from its own input (WASD/Space/C via GetAsyncKeyState, mouse look via
-// Raw Input while the right button is held). With the VImenu overlay open (F8) the host's
+// Raw Input while the right button is held). With the VImenu overlay open (F7) the host's
 // input stops working, which shows the menu's input blocking. Run with --load-asi to
 // load VImenu.asi at startup the way an ASI loader does, and --hidden to keep the window
 // off-screen and unfocused for automated runs.

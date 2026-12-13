@@ -1,5 +1,55 @@
 # Changelog
 
+## [1.2.0-rc.2] - 2026-12-12
+
+> **Release candidate: unit-tested only, not yet verified in-game.** It builds cleanly and passes the self-tests, but neither this candidate nor 1.2.0-rc.1 below has been tried in a running game yet. Use v1.1.0 if you need a known-good build.
+
+Everything in 1.2.0-rc.1 below, plus:
+
+### Added
+- **Drop Collectibles on Player** on the Collectibles page: one row per collectible category (Trading Cards, Flamingos, Watches, Underwater Items, Buried Treasure, Books & Magazines) and **Drop All Collectibles on Me**. Quick-Search (`F3` / `Y`) finds them. Until the collectibles' pickup models are in the VISE headers they are `[Pending VISE Opcode]` rows: selecting one writes a `VImenu pending: ...` line to the host log and sends nothing to the game.
+
+## [1.2.0-rc.1] - 2026-12-12
+
+> **Release candidate: unit-tested only, not yet verified in-game.** Every change below builds cleanly and passes the self-tests, but none of it has been tried in a running game yet. Expect bugs, especially in vehicle seating, Switch Protagonist and Bodyguards. Use v1.1.0 if you need a known-good build.
+
+### Changed
+- **`Esc` is a Back key inside the menu** (with `Backspace` and `Numpad 0`): one page up, then close. While the menu is open the game never sees it, including the press that closes the menu; with the menu closed it opens the pause menu as before. `Esc` also cancels key capture.
+- Cash presets first go through the game's inventory transaction queue and check the balance the game's scripts read; the direct wallet write is only the fallback.
+- Spawn, seating, cash, teleport, paint and weapon removal each write one-line evidence logs (`VImenu ...`) to the host log.
+
+### Added
+- **Quick-Search** (`F3` / `Y`): a fuzzy filter over every menu row plus all catalog vehicles, weapons, landmarks and saved locations. Results keep their actions.
+- **Anti-crash sanitizer**: model names are checked (letters, digits, `_`, 1-63 characters) before anything is hashed. VImenu keeps at most 8 spawned vehicles and deletes the oldest, two deletions per tick. A vehicle created after its spawn timed out is found and deleted. **Reset Stuck State** cancels everything pending and frees the player, and a 40 s watchdog resets pending work that never finishes.
+- **Bookmark Map Waypoint** saves the map marker as a location. Waypoint teleports probe the ground from 1,000 m down in more steps.
+- **Force Unlock**, **Hotwire**, **Strip GPS Trackers** (Standard / Advanced) and an **Auto Unlock & Hotwire** toggle on the Vehicle page.
+- **Wardrobe & Swap** page: Switch Protagonist (`_CHANGE_PLAYER_TO_PED`, only when the game reports the partner ready), loaded outfit presets (read-only scan, then `_SET_PRESET_OUTFIT_FOR_PED`, pick or random) and Clean Outfit.
+- **Bodyguards** page: recruit the nearest pedestrian (ped-pool scan, at most 6) into the player's group and relationship group, with combat attributes, a chosen weapon and five formations. Also Police Ignore Me, Everyone Ignores Me, and Dismiss All, which lets bodyguards go instead of deleting them.
+- **Story Cheats** page: screen filters (timecycle modifiers), explosive and fire ammo, Ghost Town, Chaos Traffic and Lightning Strike. A unit test keeps the native that marks the save as cheated out of the sources.
+- Rows marked `[Pending VISE Opcode]` are safe no-ops that only log. They cover features whose opcodes or data are not in the VISE headers yet: animal and pedestrian ped swap, single clothing pieces, spawning new bodyguards, explosive melee, collectible pull and the target radar.
+- Provenance: the DLL's version resource names PEVsufferer, the repository and GPL-3.0, and a read-only `.pevinfo` PE section holds the project, version, author, repository and license. The host log and the debugger output print the credit line at load.
+- The footer always shows `VImenu by PEVsufferer - https://github.com/PEVsufferer/VImenu`. **Show Footer Key Hints** now hides only the key legend.
+- **Car Flight** on the Vehicle page with Normal, Fast and Supersonic speeds: W / S or left stick thrust, A / D turn, Num 8 / Num 5 or right stick pitch, Space / RT up, Shift / LT down.
+- **Currency / ATM** page with four fixed amounts. The balance before and after is shown and logged.
+
+### Fixed
+- Vehicles spawn ahead of where the player is when the model has loaded, not where they were when it was requested, and snap to the ground.
+- Spawn Inside seats the player directly and no longer mistakes walking up to the vehicle for sitting in it. The replaced vehicle is removed even when seating fails.
+- Teleports land on the highest ground or the water surface, and wait for terrain to stream in instead of dropping the player into it.
+- Paint presets replace the paint already on the vehicle, no longer overwrite the primary colour with the secondary one, and work on the last spawned vehicle when on foot.
+- Engine power, God Mode and ammo effects no longer stay on a vehicle or character you have left, and a second teleport releases the entity the first one froze.
+- Losing the graphics device or swap chain with the menu open no longer leaves game input blocked.
+- The "Disabled" controller combo now survives a reload, and `nan` in `VImenu.ini` is ignored.
+- Vehicles are aimed along the engine's forward vector and moved to the aimed spot once created, so they no longer appear behind the player.
+- Spawn Inside unlocks the vehicle and uses only the warp task (with `SET_PED_INTO_VEHICLE` once, late, as a last resort), which no longer cancels the warp. Two new vehicles of the same model nearby are no longer confused.
+- Quick key taps in the menu are no longer lost at low frame rates, and empty controller slots are no longer probed every frame.
+- Remove All Weapons removes every carry class, not only the held item.
+- The paint catalog is read over several ticks instead of stalling one.
+- A missed image lookup at startup is retried instead of turning off the spawner, weapons, cash and paint for the session.
+- A teleport started while walking up to a vehicle moves the player, not the vehicle.
+- **Weather** now switches at once (`SET_CURR_WEATHER_STATE`, no blend) as well as setting the persistent type. The new **Lock Weather** toggle freezes it and puts it back every 2 s if the game changes it.
+- **Time of Day** is sent with the time-skip event the game expects. **Freeze Clock** now also sets the clock back every second if the game moves it. Weather and clock changes, with what the game reads back, are logged to `vise.log`.
+
 ## v1.1.0
 
 ### Changed

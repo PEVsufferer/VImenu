@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
 // Mailbox between the DX12 render thread (menu) and the hooked script thread (sandbox).
@@ -25,7 +26,7 @@ SandboxToggles GetToggles();
 void SetToggles(const SandboxToggles& toggles);
 void Send(SandboxCommand cmd);
 
-// Free-fly: F6 flips the noclip toggle; the render thread feeds the current stick / key state.
+// Free-fly: Ctrl+Shift+N flips the noclip toggle; the render thread feeds the current stick / key state.
 void ToggleNoclip();
 void SetNoclipInput(const NoclipInput& in);
 
@@ -36,6 +37,7 @@ const char* RuntimeName();  // "VISE" or "Standalone ASI"
 // Saved locations (VImenuWaypoints.ini), render thread only.
 const std::vector<Waypoint>& SavedLocations();
 bool SaveCurrentLocation(const std::string& name);
+bool SaveLocation(const std::string& name, float x, float y, float z, float headingDeg);
 bool DeleteLocation(size_t index);
 void TeleportToLocation(size_t index);
 

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
 // Where game actions run. The overlay only talks to the mailbox (menu_bridge); a backend supplies

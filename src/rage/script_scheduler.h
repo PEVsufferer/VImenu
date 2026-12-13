@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
 // Adapted from letilav0/VISE (core/include/vise/script_tick_scheduler.hpp & program_task_cache.hpp)

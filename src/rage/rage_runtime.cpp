@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Adapted from letilav0/VISE (core/src/core_dll.cpp, process_scanner.cpp,
 // pattern_scanner.cpp, code_locator.cpp, profile.cpp)
 // Copyright (c) 2026 letilav0 - Licensed under the MIT License.

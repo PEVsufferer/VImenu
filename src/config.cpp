@@ -1,6 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "config.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <cwchar>
 #include <cwctype>
@@ -27,13 +29,14 @@ constexpr char kDefaultIni[] =
     "show_footer=1\n"
     "\n"
     "[theme]\n"
-    "preset=0            ; 0 Synthwave Neon, 1 Vice Sunset, 2 Midnight Cyan, 3 Monochrome Carbon, 4 Custom\n"
+    "preset=0            ; 0 ViceSuite, 1 Vice Sunset, 2 Midnight Cyan, 3 Monochrome Carbon, 4 Custom\n"
     "primary=255,42,133\n"
-    "secondary=0,229,255\n"
+    "secondary=41,194,255\n"
     "\n"
     "[controls]\n"
-    "key_toggle_menu=0x77 ; F8 (Alt held = ignored, so Alt+F4 always works)\n"
-    "key_noclip=0x75      ; F6\n"
+    "key_toggle_menu=0x76 ; F7 (Alt held = ignored, so Alt+F4 always works)\n"
+    "key_noclip=0x4E      ; N, held with key_noclip_mods\n"
+    "key_noclip_mods=3    ; exact modifiers: 1 Ctrl + 2 Shift + 4 Alt (3 = Ctrl+Shift)\n"
     "pad_chord_mod=0x0200   ; held button (RB / R1)\n"
     "pad_toggle_menu=0x4000 ; pressed with it (X / Square)\n"
     "\n"
@@ -51,7 +54,7 @@ void ReadFloat(const std::wstring& ini, const wchar_t* sec, const wchar_t* key, 
     const std::wstring s = ReadIniString(ini, sec, key);
     wchar_t* end = nullptr;
     const float v = std::wcstof(s.c_str(), &end);
-    if (!s.empty() && end != s.c_str()) {
+    if (!s.empty() && end != s.c_str() && !std::isnan(v)) {
         out = std::clamp(v, lo, hi);
     }
 }
@@ -79,7 +82,7 @@ void ReadPadCode(const std::wstring& ini, const wchar_t* sec, const wchar_t* key
     }
     wchar_t* end = nullptr;
     const unsigned long v = std::wcstoul(s.c_str(), &end, 0);
-    if (end != s.c_str() && v > 0 && v <= 0xFFFFu) {
+    if (end != s.c_str() && v <= 0xFFFFu) {  // 0 is the "Disabled" combo
         out = static_cast<uint32_t>(v);
     }
 }
@@ -336,6 +339,7 @@ Config LoadOrCreateConfig(const std::filesystem::path& moduleDir) {
     ReadRgb(ini, L"theme", L"secondary", c.theme.secondary);
     ReadHexOrKey(ini, L"controls", L"key_toggle_menu", c.controls.keyToggleMenu);
     ReadHexOrKey(ini, L"controls", L"key_noclip", c.controls.keyNoclip);
+    ReadInt(ini, L"controls", L"key_noclip_mods", c.controls.noclipMods, 0, 7);
     ReadPadCode(ini, L"controls", L"pad_chord_mod", c.controls.padChordMod);
     ReadPadCode(ini, L"controls", L"pad_toggle_menu", c.controls.padToggleMenu);
     ReadBool(ini, L"startup", L"start_menu_open", c.startOpen);
@@ -382,6 +386,7 @@ std::wstring Num(const wchar_t* fmt, double v) {
 bool WriteControls(const std::wstring& ini, const ControlsConfig& c) {
     bool ok = WriteKey(ini, L"controls", L"key_toggle_menu", KeyValue(c.keyToggleMenu));
     ok = WriteKey(ini, L"controls", L"key_noclip", KeyValue(c.keyNoclip)) && ok;
+    ok = WriteKey(ini, L"controls", L"key_noclip_mods", std::to_wstring(c.noclipMods)) && ok;
     ok = WriteKey(ini, L"controls", L"pad_chord_mod", PadValue(c.padChordMod)) && ok;
     ok = WriteKey(ini, L"controls", L"pad_toggle_menu", PadValue(c.padToggleMenu)) && ok;
     return ok;

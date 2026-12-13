@@ -1,7 +1,10 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "menu.h"
 
 #include "input.h"
 #include "menu_bridge.h"
+#include "pev_identity.hpp"
+#include "search.h"
 #include "version.h"
 
 #include <imgui.h>
@@ -23,9 +26,12 @@ namespace vc::Menu {
 namespace {
 
 // Main menu, then one drill-down page per category.
-enum Page : int { kMain = -1, kPlayer = 0, kVehicle, kWeapons, kWorld, kTeleport, kSettings, kPageCount };
-constexpr const char* kPageNames[kPageCount] = { "PLAYER OPTIONS", "VEHICLE SPAWNER", "WEAPON LOADOUT", "WORLD & TIME",
-                                                 "TELEPORT MANAGER", "SETTINGS & BINDINGS" };
+enum Page : int { kMain = -1, kPlayer = 0, kVehicle, kWeapons, kWorld, kTeleport, kCurrency, kWardrobe, kBodyguards,
+                  kCheats, kCollectibles, kSettings, kPageCount };
+constexpr const char* kPageNames[kPageCount] = { "PLAYER OPTIONS",   "VEHICLE SPAWNER",   "WEAPON LOADOUT",
+                                                 "WORLD & TIME",     "TELEPORT MANAGER",  "CURRENCY / ATM",
+                                                 "WARDROBE & SWAP",  "BODYGUARDS",        "STORY CHEATS",
+                                                 "COLLECTIBLES",     "SETTINGS & BINDINGS" };
 
 enum class Badge { None, On, Off, Chevron, Action };
 
@@ -48,20 +54,20 @@ struct RowDef {
     std::function<void(const RowInput&)> act;
 };
 
-// Retro-synthwave palette.
-ImU32 kColPanel = IM_COL32(14, 12, 22, 232);                // dark translucent charcoal-plum, alpha follows Background Opacity
-constexpr ImU32 kColRow = IM_COL32(20, 17, 30, 232);
-ImU32 kColIndexBar = IM_COL32(5, 4, 10, 245);
-ImU32 kColFooter = IM_COL32(10, 10, 16, 228);
-ImU32 kColMagenta = IM_COL32(200, 32, 154, 255);            // #C8209A primary accent (theme)
-ImU32 kColCyan = IM_COL32(0, 229, 255, 255);                // secondary accent (theme)
+// ViceSuite palette: navy #0A0D18 panels, magenta #FF2A85 selection, sky #29C2FF accents, gold #FFB02E sun.
+ImU32 kColPanel = IM_COL32(10, 13, 24, 228);                // deep smoked navy, alpha follows Background Opacity
+constexpr ImU32 kColRow = IM_COL32(16, 20, 36, 232);
+ImU32 kColIndexBar = IM_COL32(6, 8, 15, 245);
+ImU32 kColFooter = IM_COL32(8, 10, 19, 228);
+ImU32 kColMagenta = IM_COL32(255, 42, 133, 255);            // #FF2A85 primary accent (theme)
+ImU32 kColCyan = IM_COL32(41, 194, 255, 255);               // #29C2FF secondary accent (theme)
 constexpr ImU32 kColGreen = IM_COL32(52, 232, 112, 255);    // vibrant green pill
 constexpr ImU32 kColGreenText = IM_COL32(6, 36, 16, 255);
 constexpr ImU32 kColWhite = IM_COL32(255, 255, 255, 255);
 constexpr ImU32 kColLavender = IM_COL32(215, 212, 228, 255);
 constexpr ImU32 kColSlate = IM_COL32(158, 158, 172, 255);
-ImU32 kColSelectL = IM_COL32(200, 32, 154, 245);            // #C8209A
-ImU32 kColSelectR = IM_COL32(186, 26, 144, 245);
+ImU32 kColSelectL = IM_COL32(255, 42, 133, 245);            // #FF2A85
+ImU32 kColSelectR = IM_COL32(230, 30, 116, 245);
 constexpr ImU32 kColInk = IM_COL32(24, 8, 42, 255);         // silhouettes and text outlines
 constexpr ImU32 kColDash = IM_COL32(150, 146, 168, 130);
 constexpr float kFontSize = 18.0f;
@@ -81,7 +87,14 @@ int g_vehModel = 0;
 int g_weaponIdx = 0;
 int g_targeting = 0;
 int g_landmark = 0;
+int g_outfit = 0;
 int g_scroll[kPageCount + 1]{};  // first visible row per page (index 0 = main menu)
+bool g_searchOpen = false;       // Quick-Search (F3 / Y) replaces the page with fuzzy results
+bool g_searchFocus = false;      // give the search box the keyboard on the next frame
+char g_search[64] = "";
+int g_searchSel = 0;
+int g_searchScroll = 0;
+constexpr size_t kSearchLimit = 40;
 Config* g_cfg = nullptr;            // live config edited by the Settings tab
 std::filesystem::path g_dir;        // where VImenu.ini lives
 float g_lastPanelH = 640.0f;        // measured last frame, for vertical centring
@@ -102,20 +115,13 @@ void ApplyTheme(const Config& cfg) {
     const auto& p = cfg.theme.primary;
     const auto& q = cfg.theme.secondary;
     const int a = std::clamp(cfg.opacityPct, kOpacityMin, kOpacityMax) * 255 / 100;
-    const bool isDefaultSynth = (cfg.theme.preset == 0 && p[0] == 255 && p[1] == 42 && p[2] == 133);
-    if (isDefaultSynth) {
-        kColMagenta = IM_COL32(200, 32, 154, 255);          // #C8209A
-        kColSelectL = IM_COL32(200, 32, 154, 245);
-        kColSelectR = IM_COL32(184, 26, 142, 245);
-    } else {
-        kColMagenta = IM_COL32(p[0], p[1], p[2], 255);
-        kColSelectL = IM_COL32(p[0], p[1], p[2], 240);
-        kColSelectR = IM_COL32((p[0] + 81) / 2, (p[1] + 54) / 2, std::min(255, (p[2] + 259) / 2), 240);
-    }
+    kColMagenta = IM_COL32(p[0], p[1], p[2], 255);
+    kColSelectL = IM_COL32(p[0], p[1], p[2], 245);
+    kColSelectR = IM_COL32(p[0] * 9 / 10, p[1] * 7 / 10, p[2] * 7 / 8, 245);  // same hue, a shade deeper
     kColCyan = IM_COL32(q[0], q[1], q[2], 255);
-    kColPanel = IM_COL32(14, 12, 22, std::min(240, a));
-    kColIndexBar = IM_COL32(5, 4, 10, std::min(255, a + 10));
-    kColFooter = IM_COL32(10, 10, 16, std::min(238, a));
+    kColPanel = IM_COL32(10, 13, 24, std::min(240, a));
+    kColIndexBar = IM_COL32(6, 8, 15, std::min(255, a + 10));
+    kColFooter = IM_COL32(8, 10, 19, std::min(238, a));
 }
 
 void ApplyConfigEffects(const Config& cfg) {
@@ -204,6 +210,12 @@ RowDef Action(std::string label, std::string pill, std::string desc, std::functi
         }
     };
     return r;
+}
+
+// A feature whose opcode is not in the VImenu / VISE headers yet: the row is there, selecting it only logs.
+RowDef Pending(std::string label, const char* what) {
+    std::string desc = std::string(kPendingLabel) + " " + what + " Nothing is sent to the game yet.";
+    return Action(label, "PENDING", std::move(desc), [label] { Send(SandboxCmd::PendingOpcode, 0, 0, label); });
 }
 
 RowDef Value(std::string label, std::string value, std::string desc, std::function<void(const RowInput&)> act) {
@@ -304,19 +316,15 @@ RowDef KeyRow(const char* label, uint32_t vk, Capture which, const char* desc) {
     });
 }
 
-// Keys a binding may not use: Backspace / Esc cancel, Alt is the Alt+F4 guard, modifiers are ambiguous.
+// Keys a binding may not use: the Back keys cancel, Alt is the Alt+F4 guard, modifiers are ambiguous.
 bool CaptureForbidden(uint32_t vk) {
     return vk < 9 || vk == VK_ESCAPE || vk == VK_SHIFT || vk == VK_CONTROL || vk == VK_MENU || vk == VK_LMENU ||
            vk == VK_RMENU || IsBackVk(vk);
 }
 
 // Polls the hardware for the next fresh key press while a binding is being captured.
+// Cancelling is the caller's job: any Back key (Esc, Backspace, Numpad 0, B) cancels instead of going back.
 void PollCapture(Config& cfg) {
-    if (Input::RealKeyDown(VK_BACK) && !g_capHeld[VK_BACK]) {
-        g_capture = Capture::None;
-        Notice("Key capture cancelled");
-        return;
-    }
     for (uint32_t vk = 9; vk < 255; ++vk) {
         const bool down = Input::RealKeyDown(vk);
         const bool fresh = down && !g_capHeld[vk];
@@ -340,9 +348,9 @@ void BuildSettingsRows(std::vector<RowDef>& rows, Config& cfg) {
     };
     // Keybinds
     rows.push_back(KeyRow("Menu Toggle Key", cfg.controls.keyToggleMenu, Capture::Menu,
-                          "A, then press any key (Backspace cancels). Saved at once. Held Alt never triggers it."));
+                          "A, then press any key (Esc or Backspace cancels). Saved at once. Held Alt never triggers it."));
     rows.push_back(KeyRow("Noclip Toggle Key", cfg.controls.keyNoclip, Capture::Noclip,
-                          "A, then press any key (Backspace cancels). Toggles free-fly with the menu closed."));
+                          "A, then press any key (Esc or Backspace cancels). Held with key_noclip_mods (default Ctrl+Shift); menu closed."));
     const int combo = PadComboIndex(cfg.controls);
     const int count = static_cast<int>(std::size(kPadCombos));
     RowDef pad = Value("Controller Combo", std::string("< ") + (combo >= 0 ? kPadCombos[combo].name : "Custom") + " >",
@@ -382,7 +390,7 @@ void BuildSettingsRows(std::vector<RowDef>& rows, Config& cfg) {
     rows.push_back(IntRow("Overlay Y Offset", cfg.offsetY, -kOffsetMax, kOffsetMax, 10, "%d px",
                           "Fine-tunes the position up / down."));
     rows.push_back(Toggle("Show Header Banner", cfg.showBanner, "Shows the VImenu banner above the list."));
-    rows.push_back(Toggle("Show Footer Key Hints", cfg.showFooter, "Shows the key hint bar under the list."));
+    rows.push_back(Toggle("Show Footer Key Hints", cfg.showFooter, "Shows the key hints in the bar under the list. The credit line stays either way."));
 
     // Startup & gameplay defaults
     RowDef startOpen = Toggle("Start Menu Open on Load", cfg.startOpen, "Opens the menu as soon as VImenu loads.");
@@ -425,7 +433,7 @@ std::vector<RowDef> BuildRows(SandboxToggles& t, const SandboxSnapshot& snap) {
                 RowDef r;
                 r.label = kPageNames[i];
                 r.badge = Badge::Chevron;
-                r.desc = "Open this category. Backspace / B returns here.";
+                r.desc = "Open this category. Esc / Backspace / B returns here.";
                 r.act = [i](const RowInput& in) {
                     if (in.select || in.adjust > 0) {
                         g_page = i;
@@ -454,11 +462,15 @@ std::vector<RowDef> BuildRows(SandboxToggles& t, const SandboxSnapshot& snap) {
                                   "The player never ragdolls and is never thrown through the windscreen."));
             rows.push_back(Toggle("Noclip / Free-Fly", t.noclip,
                                   "Fly through everything: WASD or left stick, Space / RT up, Shift / LT down, "
-                                  "Ctrl / L3 boost. F6 toggles it with the menu closed."));
+                                  "Ctrl / L3 boost. Ctrl+Shift+N toggles it with the menu closed."));
             rows.push_back(Action("Clean Player", "RUN", "Removes blood and wetness from the player.",
                                   [] { Send(SandboxCmd::CleanPlayer); }));
             rows.push_back(Action("Heal & Refill Armour", "RUN", "Restores full health and armour on every body zone.",
                                   [] { Send(SandboxCmd::HealArmour); }));
+            rows.push_back(Action("Reset Stuck State", "RESET",
+                                  "Cancels any pending spawn, seating, teleport, cash or paint, and frees the player "
+                                  "(tasks cleared, unfrozen, collision and gravity back).",
+                                  [] { Send(SandboxCmd::ResetStuck); }));
             break;
         case kVehicle: {
             const std::string model(g_modelName);
@@ -489,9 +501,30 @@ std::vector<RowDef> BuildRows(SandboxToggles& t, const SandboxSnapshot& snap) {
             rows.push_back(Toggle("Vehicle God Mode", t.vehInvincible, "The vehicle you drive takes no damage."));
             rows.push_back(Multiplier("Engine Power", t.vehPowerMult, 1.0f, 10.0f, 0.5f,
                                       "Torque and top speed multiplier for the vehicle you drive (1x - 10x)."));
+            rows.push_back(Toggle("Car Flight", t.carFlight,
+                                  "Fly the vehicle you sit in: W / S or left stick thrust, A / D turn, Num 8 / 5 or right "
+                                  "stick pitch, Space / RT up, Shift / LT down. Hovers when you let go."));
+            rows.push_back(Stepper("Flight Speed", kFlightPresets[t.flightPreset].name,
+                                   "Left/Right picks the Car Flight speed.", t.flightPreset,
+                                   static_cast<int>(std::size(kFlightPresets))));
+            rows.push_back(Action("Force Unlock", "RUN",
+                                  "Unlocks the vehicle you are in or getting into (on foot: the one you spawned last).",
+                                  [] { Send(SandboxCmd::UnlockVehicle); }));
+            rows.push_back(Action("Hotwire", "RUN", "Unlocks it, removes the need for keys and starts the engine.",
+                                  [] { Send(SandboxCmd::HotwireVehicle); }));
+            rows.push_back(Action("Strip GPS Trackers", "RUN",
+                                  "Removes the Standard (yellow) or Advanced (red) tracker from the vehicle.",
+                                  [] { Send(SandboxCmd::StripTrackers); }));
+            rows.push_back(Toggle("Auto Unlock & Hotwire", t.autoHotwire,
+                                  "Any vehicle you start to enter is unlocked, needs no keys and has its engine on."));
+            rows.push_back(Action("Delete Spawned Vehicles", std::to_string(snap.trackedSpawns),
+                                  "Deletes every vehicle VImenu spawned (not the one you sit in). Past 8, the oldest "
+                                  "is deleted for you.",
+                                  [] { Send(SandboxCmd::DeleteSpawned); }));
             const int count = static_cast<int>(std::size(kPaintPresets));
             RowDef paint = Value("Paint Preset", std::string("< ") + kPaintPresets[g_paintPreset].name + " >",
-                                 "Left/Right picks a primary + secondary colour preset, A paints your vehicle.",
+                                 "Left/Right picks a primary + secondary colour preset, A paints your vehicle "
+                                 "(on foot: the one you spawned last).",
                                  [count](const RowInput& in) {
                                      if (in.adjust != 0) {
                                          g_paintPreset = (g_paintPreset + in.adjust + count) % count;
@@ -532,6 +565,8 @@ std::vector<RowDef> BuildRows(SandboxToggles& t, const SandboxSnapshot& snap) {
                                  });
             weather.numeric = true;  // Left/Right cycles the preset instead of switching tabs
             rows.push_back(std::move(weather));
+            rows.push_back(Toggle("Lock Weather", t.lockWeather,
+                                  "Holds the weather you picked: frozen, and put back whenever the game changes it."));
             const int minutes = std::clamp(snap.clockHour, 0, 23) * 60 + std::clamp(snap.clockMinute, 0, 59);
             char clock[24]{};
             std::snprintf(clock, sizeof(clock), "< %02d:%02d >", minutes / 60, minutes % 60);
@@ -553,7 +588,7 @@ std::vector<RowDef> BuildRows(SandboxToggles& t, const SandboxSnapshot& snap) {
             time.numeric = true;
             time.slider = static_cast<float>(minutes) / 1440.0f;
             rows.push_back(std::move(time));
-            rows.push_back(Toggle("Freeze Clock", t.freezeClock, "Stops the in-game clock at the current time."));
+            rows.push_back(Toggle("Freeze Clock", t.freezeClock, "Stops the in-game clock and sets it back whenever the game moves it."));
             rows.push_back(Multiplier("Time Scale", t.timeScale, kTimeScaleMin, kTimeScaleMax, 0.1f,
                                       "Game speed: 0.1x is slow motion. X resets to 1x.", 1.0f));
             rows.push_back(Multiplier("Traffic Density", t.trafficDensity, kDensityMin, kDensityMax, 0.1f,
@@ -577,6 +612,17 @@ std::vector<RowDef> BuildRows(SandboxToggles& t, const SandboxSnapshot& snap) {
                                   [] { Send(SandboxCmd::Nudge, 0); }));
             rows.push_back(Action("Nudge Up (+5 m)", "GO", "Lifts you 5 metres straight up.",
                                   [] { Send(SandboxCmd::Nudge, 1); }));
+            rows.push_back(Action("Bookmark Map Waypoint", snap.waypointActive ? "SAVE" : "NO WAYPOINT",
+                                  "Saves the waypoint set on the map, named from the box below; teleporting to it "
+                                  "finds the ground from the sky down.",
+                                  [w = snap.waypointActive, x = snap.waypointPos[0], y = snap.waypointPos[1],
+                                   z = snap.waypointPos[2]] {
+                                      if (!w) {
+                                          Notice("Set a waypoint on the map first");
+                                      } else if (MenuBridge::SaveLocation(g_locationName, x, y, z, 0.0f)) {
+                                          g_locationName[0] = '\0';
+                                      }
+                                  }));
             rows.push_back(Action("Save Current Location", "SAVE",
                                   "Saves where you stand, named from the box below, to VImenuWaypoints.ini.", [] {
                                       if (MenuBridge::SaveCurrentLocation(g_locationName)) {
@@ -602,6 +648,86 @@ std::vector<RowDef> BuildRows(SandboxToggles& t, const SandboxSnapshot& snap) {
             }
             break;
         }
+        case kCurrency: {
+            constexpr const char* kLabels[] = { "Add $10,000", "Add $100,000", "Add $1,000,000", "Add $10,000,000" };
+            static_assert(std::size(kLabels) == std::size(kCashPresets));
+            for (int i = 0; i < static_cast<int>(std::size(kLabels)); ++i) {
+                rows.push_back(Action(kLabels[i], "ADD",
+                                      "Adds this amount to the active character's cash (up to $999,999,999).",
+                                      [i] { Send(SandboxCmd::AddCash, i); }));
+            }
+            break;
+        }
+        case kWardrobe: {
+            rows.push_back(Action("Switch Protagonist", "SWITCH",
+                                  "Switches to the other protagonist when the game reports them nearby and ready.",
+                                  [] { Send(SandboxCmd::SwitchProtagonist); }));
+            rows.push_back(Action("Scan Outfit Presets", snap.outfitCount > 0 ? std::to_string(snap.outfitCount) : "SCAN",
+                                  "Reads the outfit presets the game has loaded, for the rows below.",
+                                  [] { Send(SandboxCmd::ScanOutfits); }));
+            const int outfits = std::max(1, snap.outfitCount);
+            g_outfit = std::clamp(g_outfit, 0, outfits - 1);
+            const std::string pick = snap.outfitCount > 0
+                                         ? std::to_string(g_outfit + 1) + " / " + std::to_string(snap.outfitCount)
+                                         : std::string("scan first");
+            rows.push_back(Stepper("Outfit Preset", pick, "Left/Right picks a loaded preset, A puts it on.", g_outfit,
+                                   outfits, nullptr, [] { Send(SandboxCmd::ApplyOutfit, g_outfit); }));
+            rows.push_back(Action("Random Outfit", "WEAR", "Puts on a random loaded preset.",
+                                  [] { Send(SandboxCmd::ApplyOutfit, -1); }));
+            rows.push_back(Action("Clean Outfit", "RUN", "Removes dirt and wetness from the clothes.",
+                                  [] { Send(SandboxCmd::CleanOutfit); }));
+            rows.push_back(Pending("Become an Animal", "Ped swap needs the async ped-create opcode."));
+            rows.push_back(Pending("Become a Pedestrian", "Ped swap needs the async ped-create opcode."));
+            rows.push_back(Pending("Clothing Pieces", "Single clothing items need the wardrobe inventory opcodes."));
+            break;
+        }
+        case kBodyguards:
+            rows.push_back(Action("Recruit Nearest Pedestrian",
+                                  std::to_string(snap.bodyguards) + " / " + std::to_string(kMaxBodyguards),
+                                  "The nearest pedestrian within 40 m joins you: your group, your relationship group "
+                                  "(never hostile to you), armed with the weapon below.",
+                                  [] { Send(SandboxCmd::RecruitBodyguard); }));
+            rows.push_back(Stepper("Formation", kGuardFormations[t.guardFormation],
+                                   "Left/Right changes how your bodyguards follow you.", t.guardFormation,
+                                   static_cast<int>(std::size(kGuardFormations))));
+            rows.push_back(Stepper("Bodyguard Weapon", kWeaponCatalog[t.guardWeapon].name,
+                                   "Left/Right picks the weapon each new recruit gets.", t.guardWeapon,
+                                   static_cast<int>(std::size(kWeaponCatalog))));
+            rows.push_back(Toggle("Police Ignore Me", t.policeIgnore, "The police take no notice of you."));
+            rows.push_back(Toggle("Everyone Ignores Me", t.everyoneIgnore, "Nobody reacts to you."));
+            rows.push_back(Action("Dismiss All Bodyguards", "CLEAR", "Lets every bodyguard go.",
+                                  [] { Send(SandboxCmd::DismissBodyguards); }));
+            rows.push_back(Pending("Spawn Bodyguard by Model", "New peds need the async ped-create opcode."));
+            break;
+        case kCheats:
+            rows.push_back(Stepper("Screen Filter", kScreenFilters[t.screenFilter].name,
+                                   "Left/Right picks a screen filter (timecycle modifier). None clears it.",
+                                   t.screenFilter, static_cast<int>(std::size(kScreenFilters))));
+            rows.push_back(Toggle("Explosive Ammo", t.explosiveAmmo, "Your bullets explode on impact."));
+            rows.push_back(Toggle("Fire Ammo", t.fireAmmo, "Your bullets set targets on fire."));
+            rows.push_back(Pending("Explosive Melee", "The explosive melee flag is not in the SDK headers."));
+            rows.push_back(Toggle("Ghost Town", t.ghostTown, "No traffic and no pedestrians."));
+            rows.push_back(Toggle("Chaos Traffic", t.chaosTraffic, "Three times the traffic and crowds."));
+            rows.push_back(Action("Lightning Strike", "RUN", "A lightning flash right now.",
+                                  [] { Send(SandboxCmd::LightningStrike); }));
+            break;
+        case kCollectibles:
+            for (const char* c : kCollectibleCategories) {
+                rows.push_back(Pending(std::string("Pull ") + c + " to Me",
+                                       "Collectible pickup models are not in the headers."));
+            }
+            for (const char* c : kCollectibleCategories) {
+                rows.push_back(Pending(DropCollectibleLabel(c), "Dropping collectibles at your position needs "
+                                                                "their pickup models, which are not in the headers."));
+            }
+            rows.push_back(Pending(kDropAllCollectibles, "Dropping collectibles at your position needs their "
+                                                         "pickup models, which are not in the headers."));
+            rows.push_back(Pending("Radar: Street Art Targets", "Target stats and positions are not in the headers."));
+            rows.push_back(Pending("Radar: Art Pieces", "Target stats and positions are not in the headers."));
+            rows.push_back(Pending("Radar: Style Magazines", "Target stats and positions are not in the headers."));
+            rows.push_back(Pending("Radar: Playlist Posters", "Target stats and positions are not in the headers."));
+            rows.push_back(Pending("Warp to Next Target", "Target stats and positions are not in the headers."));
+            break;
         case kSettings:
             if (g_cfg) {
                 BuildSettingsRows(rows, *g_cfg);
@@ -609,6 +735,55 @@ std::vector<RowDef> BuildRows(SandboxToggles& t, const SandboxSnapshot& snap) {
             break;
         default:
             break;
+    }
+    return rows;
+}
+
+// Quick-Search: every row of every page, plus one row per catalog vehicle, weapon and landmark, ranked by
+// FuzzyScore. Rows keep their actions, so a found toggle flips and a found vehicle spawns.
+std::vector<RowDef> BuildSearchRows(SandboxToggles& t, const SandboxSnapshot& snap) {
+    std::vector<RowDef> all;
+    const int page = g_page;
+    for (int p = 0; p < kPageCount; ++p) {
+        g_page = p;
+        for (RowDef& r : BuildRows(t, snap)) {
+            r.desc = std::string(kPageNames[p]) + ": " + r.desc;
+            r.dashedBefore = false;
+            all.push_back(std::move(r));
+        }
+    }
+    g_page = page;
+    for (const VehicleCategory& cat : kVehicleCategories) {
+        for (size_t i = 0; i < cat.count; ++i) {
+            const CatalogVehicle& v = cat.items[i];
+            all.push_back(Action(std::string("Spawn ") + v.display, "SPAWN",
+                                 std::string("Vehicle (") + cat.name + "): model " + v.model,
+                                 [m = v.model] { Send(SandboxCmd::SpawnVehicle, 0, 0, m); }));
+        }
+    }
+    for (int i = 0; i < static_cast<int>(std::size(kWeaponCatalog)); ++i) {
+        all.push_back(Action(std::string("Give ") + kWeaponCatalog[i].name, "GIVE", "Weapon: adds it to your inventory.",
+                             [i] { Send(SandboxCmd::GiveWeapon, i); }));
+    }
+    for (int i = 0; i < static_cast<int>(std::size(kLandmarks)); ++i) {
+        all.push_back(Action(std::string("Go to ") + kLandmarks[i].name, "GO", "Teleport: landmark.",
+                             [i] { Send(SandboxCmd::GoLandmark, i); }));
+    }
+    std::vector<std::string> labels;
+    labels.reserve(all.size());
+    for (const RowDef& r : all) {
+        labels.push_back(r.label);
+    }
+    std::vector<RowDef> rows;
+    for (const size_t i : RankMatches(g_search, labels, kSearchLimit)) {
+        rows.push_back(std::move(all[i]));
+    }
+    if (rows.empty()) {
+        RowDef hint;
+        hint.label = g_search[0] == '\0' ? "Type to search" : "No matches";
+        hint.desc = "Actions, toggles, vehicles, weapons, landmarks and saved locations. Enter ends typing, then "
+                    "Up/Down and Enter pick a result. F3 / Y or Esc closes the search.";
+        rows.push_back(std::move(hint));
     }
     return rows;
 }
@@ -661,14 +836,14 @@ float Pill(ImDrawList* dl, float rightX, float midY, float fontSize, const char*
         for (int i = 2; i >= 1; --i) {
             const float g = static_cast<float>(i) * 1.8f * s;
             const ImU32 gc = (glowCol & 0x00FFFFFFu) | (static_cast<ImU32>(36 * (3 - i)) << IM_COL32_A_SHIFT);
-            dl->AddRect(ImVec2(a.x - g, a.y - g), ImVec2(b.x + g, b.y + g), gc, h * 0.5f + g, 0, 2.0f * s);
+            dl->AddRect(ImVec2(a.x - g, a.y - g), ImVec2(b.x + g, b.y + g), gc, 3.0f * s + g, 0, 2.0f * s);
         }
     }
     if (fill != 0) {
-        dl->AddRectFilled(a, b, fill, h * 0.5f);
+        dl->AddRectFilled(a, b, fill, 3.0f * s);
     }
     if (border != 0) {
-        dl->AddRect(a, b, border, h * 0.5f, 0, std::max(1.0f, 1.5f * s));
+        dl->AddRect(a, b, border, 3.0f * s, 0, std::max(1.0f, 1.0f * s));
     }
     const float tx = a.x + (w - textW) * 0.5f;
     if (fill != 0 && border == 0) {
@@ -707,23 +882,23 @@ void Banner(ImDrawList* dl, ImVec2 a, ImVec2 b, float s, float roundTop) {
         const int v0 = dl->VtxBuffer.Size;
         dl->AddRectFilled(a, ImVec2(b.x, horizon), kColWhite, roundTop, ImDrawFlags_RoundCornersTop);
         ImGui::ShadeVertsLinearColorGradientKeepAlpha(dl, v0, dl->VtxBuffer.Size, a, ImVec2(a.x, horizon),
-                                                      IM_COL32(22, 166, 192, 255), IM_COL32(240, 104, 170, 255));
+                                                      IM_COL32(10, 13, 24, 255), IM_COL32(255, 112, 143, 255));
     }
-    dl->AddRectFilledMultiColor(ImVec2(a.x, horizon), b, IM_COL32(240, 104, 170, 255), IM_COL32(240, 100, 172, 255),
-                                IM_COL32(72, 20, 96, 255), IM_COL32(72, 20, 96, 255));
+    dl->AddRectFilledMultiColor(ImVec2(a.x, horizon), b, IM_COL32(255, 112, 143, 255), IM_COL32(255, 112, 143, 255),
+                                IM_COL32(58, 16, 62, 255), IM_COL32(58, 16, 62, 255));
 
     // Retro golden-yellow to warm-orange sun centered behind the logo.
     const ImVec2 sun(a.x + w * 0.50f, a.y + h * 0.45f);
     const float r = h * 0.35f;
-    dl->AddCircleFilled(sun, r * 1.12f, IM_COL32(255, 224, 128, 48), 64);
-    dl->AddCircleFilled(sun, r, IM_COL32(255, 162, 74, 255), 64);
+    dl->AddCircleFilled(sun, r * 1.12f, IM_COL32(255, 176, 46, 56), 64);
+    dl->AddCircleFilled(sun, r, IM_COL32(255, 42, 133, 255), 64);
     dl->PushClipRect(a, ImVec2(b.x, sun.y + r * 0.05f), true);
-    dl->AddCircleFilled(sun, r, IM_COL32(255, 240, 120, 255), 64);
+    dl->AddCircleFilled(sun, r, IM_COL32(255, 176, 46, 255), 64);
     dl->PopClipRect();
     for (int i = 0; i < 4; ++i) {
         const float y = sun.y + r * (0.22f + 0.18f * static_cast<float>(i));
         dl->AddRectFilled(ImVec2(sun.x - r, y), ImVec2(sun.x + r, y + (1.2f + 1.0f * static_cast<float>(i)) * s),
-                          IM_COL32(232, 92, 164, 190));
+                          IM_COL32(255, 112, 143, 200));
     }
 
     // Distant & foreground city skyline with subtle glowing window dots.
@@ -769,8 +944,8 @@ void Banner(ImDrawList* dl, ImVec2 a, ImVec2 b, float s, float roundTop) {
     const ImVec2 tp(a.x + (w - tw) * 0.5f, a.y + h * 0.02f);
     for (int pass = 0; pass < 3; ++pass) {
         const float off = (pass == 0 ? 5.2f : (pass == 1 ? 3.2f : 1.9f)) * s;
-        const ImU32 col = pass == 0 ? IM_COL32(0, 230, 255, 80)
-                        : pass == 1 ? IM_COL32(84, 248, 255, 165)
+        const ImU32 col = pass == 0 ? IM_COL32(41, 194, 255, 80)
+                        : pass == 1 ? IM_COL32(110, 214, 255, 165)
                                     : kColInk;
         for (int i = 0; i < 12; ++i) {
             const float ang = static_cast<float>(i) * 0.523599f;
@@ -782,7 +957,7 @@ void Banner(ImDrawList* dl, ImVec2 a, ImVec2 b, float s, float roundTop) {
     dl->AddText(g_script, titleSize, ImVec2(tp.x + std::max(0.9f, 1.1f * s), tp.y), kColWhite, title);
     dl->AddText(g_script, titleSize, ImVec2(tp.x + std::max(0.4f, 0.5f * s), tp.y + 0.5f * s), kColWhite, title);
     ImGui::ShadeVertsLinearColorGradientKeepAlpha(dl, vtx0, dl->VtxBuffer.Size, tp, ImVec2(tp.x, tp.y + titleSize),
-                                                  IM_COL32(255, 140, 228, 255), IM_COL32(214, 28, 148, 255));
+                                                  IM_COL32(255, 150, 196, 255), IM_COL32(255, 42, 133, 255));
 
     // Centered white "v<version> • SANDBOX" subtitle.
     const float subSize = h * 0.145f;
@@ -796,7 +971,7 @@ void Banner(ImDrawList* dl, ImVec2 a, ImVec2 b, float s, float roundTop) {
     BoldText(dl, g_body, subSize, sp, kColWhite, sub);
 
     dl->PopClipRect();
-    dl->AddRectFilled(ImVec2(a.x, b.y - 2.0f * s), b, IM_COL32(180, 42, 175, 220));
+    dl->AddRectFilledMultiColor(ImVec2(a.x, b.y - 2.0f * s), b, kColMagenta, kColCyan, kColCyan, kColMagenta);
 }
 
 void TextBox(const char* id, const char* hint, char* buf, size_t size, float x, float w, float s,
@@ -878,13 +1053,30 @@ void Render(bool* open, Config& config) {
     const ImGuiIO& io = ImGui::GetIO();
     MenuInput nav = Input::PollMenu(std::clamp(io.DeltaTime, 0.001f, 0.1f), io.WantTextInput);
     if (g_capture != Capture::None) {
+        if (nav.back) {
+            g_capture = Capture::None;
+            Notice("Key capture cancelled");
+        } else {
+            PollCapture(config);
+        }
         nav = {};  // the next key press belongs to the binding being captured
-        PollCapture(config);
     }
-    if (nav.tab != 0 && g_page != kMain) {
+    if (nav.search) {
+        g_searchOpen = !g_searchOpen;
+        g_searchFocus = g_searchOpen;
+        g_search[0] = '\0';
+        g_searchSel = 0;
+        g_searchScroll = 0;
+        nav = {};
+    }
+    if (nav.tab != 0 && g_page != kMain && !g_searchOpen) {
         g_page = (g_page + nav.tab + kPageCount) % kPageCount;
     }
     bool back = nav.back;
+    if (back && g_searchOpen) {  // Back closes the search first, then works as usual
+        g_searchOpen = false;
+        back = false;
+    }
     int adjustX = nav.adjustX;
 
     const SandboxSnapshot snap = MenuBridge::GetSnapshot();
@@ -892,10 +1084,10 @@ void Render(bool* open, Config& config) {
     SandboxToggles toggles = MenuBridge::GetToggles();
     const SandboxToggles before = toggles;
     const int pageAtStart = g_page;
-    std::vector<RowDef> rows = BuildRows(toggles, snap);
+    std::vector<RowDef> rows = g_searchOpen ? BuildSearchRows(toggles, snap) : BuildRows(toggles, snap);
 
     const int rowCount = static_cast<int>(rows.size());
-    int& sel = (g_page == kMain) ? g_mainSel : g_sel[g_page];
+    int& sel = g_searchOpen ? g_searchSel : (g_page == kMain) ? g_mainSel : g_sel[g_page];
     if (rowCount > 0) {
         if (nav.navY != 0) {
             sel = (sel + nav.navY + rowCount) % rowCount;
@@ -907,7 +1099,7 @@ void Render(bool* open, Config& config) {
 
     // Left/Right (Numpad 4/6) on a row that is not a slider/stepper cycles the top-level categories.
     int cycleDir = 0;
-    if (g_page != kMain && adjustX != 0 && rowCount > 0 &&
+    if (g_page != kMain && !g_searchOpen && adjustX != 0 && rowCount > 0 &&
         LeftRightCyclesTabs(rows[static_cast<size_t>(sel)].numeric, rows[static_cast<size_t>(sel)].slider >= 0.0f)) {
         cycleDir = adjustX;
         adjustX = 0;
@@ -915,7 +1107,7 @@ void Render(bool* open, Config& config) {
 
     // Long pages show a window of rows that follows the selection.
     const int visibleRows = std::min(rowCount, std::clamp(config.visibleRows, kRowsMin, kRowsMax));
-    int& firstRow = g_scroll[g_page + 1];
+    int& firstRow = g_searchOpen ? g_searchScroll : g_scroll[g_page + 1];
     if (sel < firstRow) {
         firstRow = sel;
     }
@@ -936,7 +1128,7 @@ void Render(bool* open, Config& config) {
     const float pillSize = 15.0f * s;
     const float pillMinW = std::round(92.0f * s);
     const float smallSize = 15.5f * s;
-    const float panelRound = 8.0f * s;
+    const float panelRound = 3.0f * s;
 
     const float unit = displayH / 1080.0f;  // offsets are pixels at 1080p
     const float margin = std::round(28.0f * s);
@@ -984,13 +1176,28 @@ void Render(bool* open, Config& config) {
                           config.showBanner ? 0.0f : panelRound,
                           config.showBanner ? ImDrawFlags_None : ImDrawFlags_RoundCornersTop);
         dl->AddText(g_body, 19.0f * s, ImVec2(ib.x + padX, ib.y + (indexH - 19.0f * s) * 0.5f), kColLavender, counter);
-        if (g_page != kMain) {
-            const char* crumb = kPageNames[g_page];
+        if (g_page != kMain || g_searchOpen) {
+            const char* crumb = g_searchOpen ? "QUICK SEARCH" : kPageNames[g_page];
             const float cw = TextW(g_body, smallSize, crumb);
             BoldText(dl, g_body, smallSize, ImVec2(ib.x + w - padX - cw, ib.y + (indexH - smallSize) * 0.5f),
                      kColMagenta, crumb);
         }
         ImGui::Dummy(ImVec2(w, indexH));
+        if (g_searchOpen) {
+            ImGui::Dummy(ImVec2(w, 8.0f * s));
+            if (g_searchFocus) {
+                ImGui::SetKeyboardFocusHere();
+                g_searchFocus = false;
+            }
+            const std::string typed(g_search);
+            TextBox("##search", "Search (F3 / Y closes)", g_search, sizeof(g_search), top.x + padX, w - padX * 2.0f, s,
+                    nullptr);
+            if (typed != g_search) {
+                g_searchSel = 0;
+                g_searchScroll = 0;
+            }
+            ImGui::Dummy(ImVec2(w, 8.0f * s));
+        }
 
         RowInput act{ nav.select, adjustX, nav.adjustAccel, nav.resetOrDelete };
         const bool mouseMoved = io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f;
@@ -1050,11 +1257,11 @@ void Render(bool* open, Config& config) {
             float rightW = 0.0f;
             switch (rd.badge) {
                 case Badge::On:
-                    rightW = Pill(dl, rMax.x - padX, midY, pillSize, "ENABLED", kColGreen, 0, kColGreenText, s,
+                    rightW = Pill(dl, rMax.x - padX, midY, pillSize, "[ ENABLED ]", kColGreen, 0, kColGreenText, s,
                                   kColGreen, pillMinW);
                     break;
                 case Badge::Off:
-                    rightW = Pill(dl, rMax.x - padX, midY, pillSize, "DISABLED", IM_COL32(18, 16, 26, 200),
+                    rightW = Pill(dl, rMax.x - padX, midY, pillSize, "[ DISABLED ]", IM_COL32(10, 13, 24, 210),
                                   IM_COL32(130, 128, 145, 220), isSel ? kColWhite : kColSlate, s, 0, pillMinW);
                     break;
                 case Badge::Action:
@@ -1094,7 +1301,9 @@ void Render(bool* open, Config& config) {
             dl->AddRectFilled(ImVec2(trackX, thumbY), ImVec2(trackX + 2.0f * s, thumbY + thumbH), kColCyan);
         }
 
-        if (g_page == kVehicle) {
+        if (g_searchOpen) {
+            // The search box sits above the results.
+        } else if (g_page == kVehicle) {
             ImGui::Dummy(ImVec2(w, 10.0f * s));
             TextBox("##model", "Vehicle model name (Enter spawns)", g_modelName, sizeof(g_modelName), top.x + padX,
                     w - padX * 2.0f, s, [] { Send(SandboxCmd::SpawnVehicle, 0, 0, g_modelName); });
@@ -1114,7 +1323,7 @@ void Render(bool* open, Config& config) {
 
         // Description and live status: shown on sub-pages or while a live toast notice is active.
         const bool noticeLive = !g_notice.empty() && ImGui::GetTime() < g_noticeUntil;
-        if (g_page != kMain || noticeLive) {
+        if (g_page != kMain || g_searchOpen || noticeLive) {
             ImGui::Dummy(ImVec2(w, 8.0f * s));
             const ImVec2 p = ImGui::GetCursorScreenPos();
             DashedLine(dl, p.x + padX, p.x + w - padX, p.y, kColDash, s);
@@ -1124,7 +1333,7 @@ void Render(bool* open, Config& config) {
             const std::string status = noticeLive ? g_notice
                                                   : (attached ? snap.status : ("Native bridge: " + rt.statusText));
             float y = p.y + 8.0f * s;
-            if (g_page != kMain) {
+            if (g_page != kMain || g_searchOpen) {
                 const float dh = g_body->CalcTextSizeA(smallSize, FLT_MAX, innerW, desc).y;
                 dl->AddText(g_body, smallSize, ImVec2(p.x + padX, y), kColLavender, desc, nullptr, innerW);
                 y += dh + 5.0f * s;
@@ -1150,15 +1359,16 @@ void Render(bool* open, Config& config) {
     }
     ImGui::End();
 
-    // Footer prompt bar: clean dark bar below the panel wide enough to keep the full legend crisp.
-    if (config.showFooter) {
+    // Footer bar below the panel: the key legend (Show Footer Key Hints) over the credit line, which always shows.
+    {
+        const bool hints = config.showFooter;
         std::string closeHint = WideToAscii(FriendlyKeyName(config.controls.keyToggleMenu));
         if (config.controls.padChordMod != 0 && config.controls.padToggleMenu != 0) {
             closeHint += " / " + WideToAscii(FriendlyPadName(config.controls.padChordMod)) + "+" +
                          WideToAscii(FriendlyPadName(config.controls.padToggleMenu));
         }
         const std::string legend =
-            "] Navigate | [ENTER] Select | [BACKSPACE / NUM 0] Back | [" + closeHint + "] Close";
+            "] Navigate | [ENTER] Select | [ESC / BACKSPACE] Back | [" + closeHint + "] Close";
         const float footFontSize = 16.0f * s;
         const float footPadX = 16.0f * s;
         const float footPadY = 8.0f * s;
@@ -1166,9 +1376,13 @@ void Render(bool* open, Config& config) {
         const float arrowsW = footFontSize * (0.42f * 2.0f + 0.12f) + 2.0f * s;
         const float naturalLegendW =
             TextW(g_body, footFontSize, "[") + arrowsW + TextW(g_body, footFontSize, legend.c_str());
-        const float desiredW = std::max(panelW, naturalLegendW + counterW + footPadX * 2.0f + 22.0f * s);
+        const float creditSize = 12.0f * s;
+        const float creditGap = 3.0f * s;
+        const float desiredW =
+            std::max({ panelW, TextW(g_body, creditSize, pev::kBanner) + footPadX * 2.0f,
+                       hints ? naturalLegendW + counterW + footPadX * 2.0f + 22.0f * s : 0.0f });
         const float footW = std::min(displayW - margin * 2.0f, desiredW);
-        const float footH = footFontSize + footPadY * 2.0f;
+        const float footH = (hints ? footFontSize + creditGap : 0.0f) + creditSize + footPadY * 2.0f;
         const float footX = (config.position % 2 == 0)
                                 ? panelTop.x
                                 : std::max(margin, panelTop.x + panelW - footW);
@@ -1184,14 +1398,18 @@ void Render(bool* open, Config& config) {
             const ImVec2 f = ImGui::GetCursorScreenPos();
             fdl->AddRectFilled(f, ImVec2(f.x + footW, f.y + footH), kColFooter, 5.0f * s);
             fdl->AddRect(f, ImVec2(f.x + footW, f.y + footH), IM_COL32(255, 255, 255, 20), 5.0f * s, 0, 1.0f);
-            float lx = f.x + footPadX;
-            const float ly = f.y + (footH - legendSize) * 0.5f;
-            fdl->AddText(g_body, legendSize, ImVec2(lx, ly), kColLavender, "[");
-            lx += TextW(g_body, legendSize, "[") + 1.0f * s;
-            lx += UpDownArrows(fdl, ImVec2(lx, ly), legendSize, kColLavender) + 1.0f * s;
-            fdl->AddText(g_body, legendSize, ImVec2(lx, ly), kColLavender, legend.c_str());
-            fdl->AddText(g_body, footFontSize, ImVec2(f.x + footW - footPadX - counterW, f.y + (footH - footFontSize) * 0.5f),
-                         kColLavender, counter);
+            if (hints) {
+                float lx = f.x + footPadX;
+                const float ly = f.y + footPadY + (footFontSize - legendSize) * 0.5f;
+                fdl->AddText(g_body, legendSize, ImVec2(lx, ly), kColLavender, "[");
+                lx += TextW(g_body, legendSize, "[") + 1.0f * s;
+                lx += UpDownArrows(fdl, ImVec2(lx, ly), legendSize, kColLavender) + 1.0f * s;
+                fdl->AddText(g_body, legendSize, ImVec2(lx, ly), kColLavender, legend.c_str());
+                fdl->AddText(g_body, footFontSize, ImVec2(f.x + footW - footPadX - counterW, f.y + footPadY),
+                             kColLavender, counter);
+            }
+            fdl->AddText(g_body, creditSize,
+                         ImVec2(f.x + footPadX, f.y + footH - footPadY - creditSize), kColSlate, pev::kBanner);
             ImGui::Dummy(ImVec2(footW, footH));
         }
         ImGui::End();
@@ -1209,7 +1427,7 @@ void Render(bool* open, Config& config) {
             close = true;
         }
     }
-    if (g_page == kSettings || pageAtStart == kSettings) {
+    if (g_page == kSettings || pageAtStart == kSettings || g_searchOpen) {
         ApplyConfigEffects(config);  // key, pad combo and limit edits take effect immediately
     }
     toggles.sprintMax = config.sprintMax;

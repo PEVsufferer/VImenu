@@ -1,6 +1,11 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(VImenu VERSION 1.1.0 LANGUAGES C CXX)
+project(VImenu VERSION 1.2.0 LANGUAGES C CXX)
+
+# One version source: project(VERSION) (+ prerelease suffix) -> build/gen/version.h, used by code, version.rc and packaging.
+set(VIMENU_VERSION_SUFFIX "-rc.2")
+configure_file(src/version.h.in "${CMAKE_CURRENT_BINARY_DIR}/gen/version.h" @ONLY)
+include_directories("${CMAKE_CURRENT_BINARY_DIR}/gen")
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -64,6 +69,8 @@ add_library(VImenu SHARED
     src/rage/game_memory.cpp
     src/sandbox.h
     src/sandbox.cpp
+    src/search.h
+    src/search.cpp
     src/menu_bridge.h
     src/menu_bridge.cpp
     src/input.h
@@ -74,8 +81,8 @@ add_library(VImenu SHARED
     src/dxgi_hook.cpp
     src/vtable_indices.h
     src/vtable_check.c
-    src/version.h
-    assets/vimenu_asi.rc
+    ${CMAKE_CURRENT_BINARY_DIR}/gen/version.h
+    src/version.rc
 )
 
 set_target_properties(VImenu PROPERTIES
@@ -128,6 +135,8 @@ add_executable(vimenu_tests
     src/rage/rage_runtime.cpp
     src/rage/game_memory.cpp
     src/sandbox.cpp
+    src/search.h
+    src/search.cpp
 )
 target_include_directories(vimenu_tests PRIVATE src third_party/vise)
 set_target_properties(vimenu_tests PROPERTIES COMPILE_WARNING_AS_ERROR ON)

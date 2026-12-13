@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Compile-time proof of the vtable slots in vtable_indices.h. C (not C++) because the
    SDK only declares the *Vtbl structs for C / CINTERFACE. Emits no code. */
 #include <stddef.h>

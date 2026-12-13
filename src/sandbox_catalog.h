@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
 // Curated tables for the sandbox menu. Weapon keys, vehicle model names and the landmark

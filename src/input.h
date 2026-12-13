@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
 #include "config.h"
@@ -10,9 +11,10 @@
 
 namespace vc {
 
-// Keys that mean "Back" in the menu. Esc is deliberately not one: it always belongs to the game's pause menu.
+// Keys that mean "Back" in the menu (one page up, then close). While the menu is open the game never sees Esc;
+// with the menu closed it reaches the game's pause menu as usual.
 inline bool IsBackVk(uint32_t vk) {
-    return vk == VK_BACK || vk == VK_NUMPAD0;
+    return vk == VK_ESCAPE || vk == VK_BACK || vk == VK_NUMPAD0;
 }
 
 // Left/Right switches category only on rows that do not own the arrows (sliders, steppers, selectors).
@@ -33,6 +35,7 @@ struct MenuInput {
     bool back = false;          // B / Backspace
     bool resetOrDelete = false; // X / Delete
     int tab = 0;                // -1 previous / +1 next tab (LB / RB, Q / E)
+    bool search = false;        // Quick-Search on / off (F3 / Y)
 };
 
 struct GlobalChords {
@@ -49,6 +52,7 @@ struct MenuRawHardware {
     bool keyDelete = false;
     bool keyTabPrev = false;
     bool keyTabNext = false;
+    bool keySearch = false;
     uint16_t padButtons = 0; // Bitwise OR of XINPUT_GAMEPAD_* across connected slots 0..3
     uint16_t chordMod = 0x0200u; // menu toggle chord: held modifier ...
     uint16_t chordKey = 0x4000u; // ... and the button pressed with it
@@ -92,6 +96,7 @@ struct FlyInput {
     float right = 0.0f;
     float up = 0.0f;
     bool boost = false;
+    float pitch = 0.0f;  // vehicle flight only: nose up (+) / down (-)
 };
 
 struct FlyHardware {
@@ -101,6 +106,9 @@ struct FlyHardware {
     bool ctrl = false;   // speed boost
     int16_t stickX = 0;  // left stick
     int16_t stickY = 0;
+    bool num8 = false;    // nose down
+    bool num5 = false;    // nose up
+    int16_t stickRY = 0;  // right stick: pitch
     uint8_t leftTrigger = 0;   // down
     uint8_t rightTrigger = 0;  // up
     uint16_t padButtons = 0;   // left stick click boosts
@@ -127,6 +135,7 @@ inline FlyInput MapFlyInput(const FlyHardware& hw) {
     out.up = std::clamp((hw.space ? 1.0f : 0.0f) - (hw.shift ? 1.0f : 0.0f) + trigger(hw.rightTrigger) -
                             trigger(hw.leftTrigger), -1.0f, 1.0f);
     out.boost = hw.ctrl || (hw.padButtons & 0x0040u) != 0;  // XINPUT_GAMEPAD_LEFT_THUMB
+    out.pitch = std::clamp((hw.num5 ? 1.0f : 0.0f) - (hw.num8 ? 1.0f : 0.0f) + axis(hw.stickRY), -1.0f, 1.0f);
     return out;
 }
 
@@ -180,6 +189,7 @@ struct MenuNavTracker {
     bool prevKeyDelete = false;
     bool prevKeyTabPrev = false;
     bool prevKeyTabNext = false;
+    bool prevKeySearch = false;
     uint16_t bumperTabArmed = 0; // bumpers pressed alone, waiting for release to switch tab
     bool ignoreHeld = false;     // next Update only records what is already held (menu just opened)
     MenuRepeatAxis navYRepeat;
@@ -192,6 +202,7 @@ struct MenuNavTracker {
         prevKeyDelete = false;
         prevKeyTabPrev = false;
         prevKeyTabNext = false;
+        prevKeySearch = false;
         bumperTabArmed = 0;
         navYRepeat.Reset();
         adjustXRepeat.Reset();
@@ -220,6 +231,7 @@ struct MenuNavTracker {
             prevKeyDelete = hw.keyDelete;
             prevKeyTabPrev = hw.keyTabPrev;
             prevKeyTabNext = hw.keyTabNext;
+            prevKeySearch = hw.keySearch;
             return out;
         }
 
@@ -273,6 +285,9 @@ struct MenuNavTracker {
         out.select = (!textInputActive && enterPressed) || (facePressed & kBtnA) != 0;
         out.back = (!textInputActive && backPressed) || (facePressed & kBtnB) != 0;
         out.resetOrDelete = (!textInputActive && delPressed) || (facePressed & kBtnX) != 0;
+        constexpr uint16_t kBtnY = 0x8000u;
+        out.search = (hw.keySearch && !prevKeySearch) || (facePressed & kBtnY) != 0;
+        prevKeySearch = hw.keySearch;
         return out;
     }
 };
@@ -311,6 +326,8 @@ bool RealKeyDown(uint32_t vk);
 // Unconditionally polls hardware keyboard (GetAsyncKeyState trampoline) and XInput slots 0..3
 // for menu navigation. Must be called exactly once per rendered ImGui frame inside Menu::Render.
 MenuInput PollMenu(float dt, bool textInputActive = false);
+// Lets the key that closed the menu (Esc) reach the game again once it has been released. Call every frame.
+void ReleaseHeldBack();
 
 // Physical keyboard / pad state for free-fly; all zero when `enabled` is false.
 FlyInput PollFly(bool enabled);
