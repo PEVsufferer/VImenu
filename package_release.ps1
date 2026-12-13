@@ -25,7 +25,8 @@ $zip = Join-Path $dist "VImenu-$Version-win64.zip"
 Compress-Archive -Path $files -DestinationPath $zip -Force
 
 $sumsPath = Join-Path $dist "SHA256SUMS.txt"
-"{0}  {1}" -f (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower(), (Split-Path $zip -Leaf) |
+# LICENSE is listed too, so the extracted copy can be checked against the release.
+@($zip, $files[1]) | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_ -Algorithm SHA256).Hash.ToLower(), (Split-Path $_ -Leaf) } |
     Set-Content -Encoding ascii $sumsPath
 Write-Host "Created $zip"
 Get-Content $sumsPath | ForEach-Object { Write-Host $_ }
