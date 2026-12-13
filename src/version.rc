@@ -1,5 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include <winver.h>
 #include "version.h"
+
+1 ICON VICESUITE_ICON
 
 VS_VERSION_INFO VERSIONINFO
  FILEVERSION VIMENU_VERSION_MAJOR,VIMENU_VERSION_MINOR,VIMENU_VERSION_PATCH,0
@@ -18,13 +21,13 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
-            VALUE "CompanyName", "PEVsufferer"
+            VALUE "CompanyName", VICESUITE_COMPANY
             VALUE "FileDescription", "VImenu DirectX 12 Sandbox Menu - https://github.com/PEVsufferer/VImenu"
-            VALUE "LegalCopyright", "Copyright (C) 2026 PEVsufferer - GPL-3.0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 PEVsufferer - GPL-3.0-or-later"
             VALUE "FileVersion", VIMENU_VERSION_STRING
             VALUE "InternalName", "VImenu"
             VALUE "OriginalFilename", "VImenu.asi"
-            VALUE "ProductName", "VImenu"
+            VALUE "ProductName", VICESUITE_PRODUCT
             VALUE "ProductVersion", VIMENU_VERSION_STRING
         END
     END

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
 // Adapted from letilav0/VISE (core/include/vise/fault_guard.hpp)

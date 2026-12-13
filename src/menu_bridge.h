@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
 // Mailbox between the DX12 render thread (menu) and the hooked script thread (sandbox).

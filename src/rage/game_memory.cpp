@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Adapted from letilav0/VISE (plugins/vise-menu/src/scarlett_runtime.cpp)
 // Copyright (c) 2026 letilav0 - Licensed under the MIT License.
 

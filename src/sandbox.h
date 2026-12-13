@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
 // Offline single-player sandbox actions for the five menu tabs. Runs only on the hooked script

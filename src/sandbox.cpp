@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Super jump, vehicle spawn flow, weapon grants and paint presets adapted from letilav0/VISE
 // (plugins/vise-menu/src/trainer.cpp). Teleport streaming adapted from CaullenOmdahl/vi-spectator-cam.
 // Copyright (c) 2026 letilav0, Copyright (c) 2026 CaullenOmdahl - Licensed under the MIT License.

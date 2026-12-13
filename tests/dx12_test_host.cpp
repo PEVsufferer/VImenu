@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // VImenuTestHost: a tiny DX12 "game" for testing VImenu live. Local builds only, never
 // packaged.
 //

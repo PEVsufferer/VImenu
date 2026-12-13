@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
 // Wrapper around vendored MIT-licensed VISE SDK headers (Copyright (c) 2026 letilav0).

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
 // Quick-Search: case-insensitive fuzzy matching for the menu's search box. Pure, unit tested.

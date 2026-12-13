@@ -1,3 +1,7 @@
+<p align="center"><img src="assets/banner.png" alt="VImenu — part of ViceSuite" width="100%"></p>
+
+> Part of **ViceSuite**: [ViceASI](https://github.com/PEVsufferer/ViceASI) · [ViceCrash](https://github.com/PEVsufferer/ViceCrash) · [ViceMon](https://github.com/PEVsufferer/ViceMon) · [ViceCam](https://github.com/PEVsufferer/ViceCam) · **VImenu**. Settings and logs live in `%LOCALAPPDATA%\ViceSuite\VImenu\`.
+
 # VImenu — Single-Player Mod Menu & Sandbox Trainer
 
 **VImenu** is a single-player mod menu and trainer for DirectX 12: God Mode, super jump, anti-gravity vehicles, instant braking, weapon loadouts, weather and time control, and teleportation. It is one file, `VImenu.asi`, loaded by a standard ASI loader or by VISE.

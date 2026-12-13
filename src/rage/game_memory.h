@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
 // Engine-internal entry points of the one supported build (the PE fingerprint rage_runtime

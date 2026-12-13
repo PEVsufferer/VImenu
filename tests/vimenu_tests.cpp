@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Self-checks for VImenu's standalone Native Bridge runtime, camera math, session logic,
 // waypoints persistence, config, input curves, and runtime detection. Exit code = failures.
 

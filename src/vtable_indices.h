@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
 // COM vtable slots hooked by VImenu. Verified at compile time against the SDK's own
