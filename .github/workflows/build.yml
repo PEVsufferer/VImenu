@@ -46,6 +46,7 @@ jobs:
         with:
           subject-path: |
             dist/*.zip
+            dist/SHA256SUMS.txt
             build/Release/VImenu.asi
 
       - name: Publish release

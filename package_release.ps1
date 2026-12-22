@@ -9,7 +9,7 @@ if (-not $Version) {
     if ($header -notmatch 'VIMENU_VERSION_STRING "([^"]+)"') { throw "No version in build/gen/version.h (configure the build first)" }
     $Version = "v" + $Matches[1]
 }
-# The license files travel with the binary, as the MIT terms require.
+# The license files travel with the binary, as their terms require.
 $files = @(
     (Join-Path $root "build/Release/VImenu.asi"),
     (Join-Path $root "LICENSE"),

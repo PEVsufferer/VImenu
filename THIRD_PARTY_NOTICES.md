@@ -1,6 +1,6 @@
 # Third-Party Notices & Attributions
 
-VImenu integrates standalone components and SDK interfaces from the following open-source projects:
+VImenu is licensed under the GNU GPL v3.0 or later (see `LICENSE`). It integrates standalone components and SDK interfaces from the following open-source projects:
 
 ---
 
@@ -38,9 +38,7 @@ SOFTWARE.
 
 ## 2. vi-spectator-cam (`CaullenOmdahl/vi-spectator-cam`)
 
-Used for the scripted-camera lifecycle (`Freecam::begin` / `update` / `end`), Z-up flight basis &
-exponential velocity damping, player freeze/unfreeze safety, streaming focus follow, and the
-teleportation design.
+Used for the teleport streaming focus, ground-snap design, and player freeze/unfreeze safety.
 
 ```text
 MIT License
@@ -70,7 +68,7 @@ SOFTWARE.
 
 ## 3. Dear ImGui (`ocornut/imgui`)
 
-Used for the in-game DirectX 12 overlay, Vice-Neon trainer menu, and status pill.
+Used for the in-game DirectX 12 overlay and Vice-Neon trainer menu.
 
 ```text
 The MIT License (MIT)

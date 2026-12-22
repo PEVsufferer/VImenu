@@ -81,6 +81,17 @@ While the menu is open, `Esc` only goes back in the menu and never reaches the g
 - **No menu:** check that your loader actually loads `VImenu.asi` (it writes `%LOCALAPPDATA%\ViceSuite\VImenu\VImenu.ini` once the game window is up).
 - **`0x887A0005` (`DXGI_ERROR_DEVICE_REMOVED`):** the overlay releases its D3D12 resources and re-initializes when the game recreates its swap chain.
 
+## Security & Verification
+
+- **Offline, single-player only:** VImenu is user-mode only, links no networking libraries, and makes no outbound connections or telemetry calls. Do not use it online or alongside anti-cheat software.
+- **License:** Licensed under **GPL-3.0-or-later** (see [LICENSE](LICENSE)); third-party attributions are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- **Verify downloads:** Every release includes `SHA256SUMS.txt` and GitHub build-provenance attestations:
+
+```powershell
+Get-FileHash .\VImenu-v<version>-win64.zip -Algorithm SHA256
+gh attestation verify .\VImenu-v<version>-win64.zip --owner PEVsufferer
+```
+
 ## Building from source
 
 Requires Windows, Visual Studio 2022 or newer with the C++ workload, and CMake 3.20+. Only `Release | x64` is supported; it builds with `/W4` and warnings as errors.
