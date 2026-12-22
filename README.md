@@ -122,3 +122,5 @@ The plugin is `build/Release/VImenu.asi`; the release zip lands in `dist/`. Desi
 - Native bridge (native discovery, invoker, fault guard, script-thread hook, SDK headers), plus the super-jump, vehicle-spawn, weapon-grant, paint-preset and cash routines: derived from **[letilav0/VISE](https://github.com/letilav0/VISE)** (MIT).
 - Teleport streaming and ground-snap design: derived from **[CaullenOmdahl/vi-spectator-cam](https://github.com/CaullenOmdahl/vi-spectator-cam)** (MIT).
 - Full MIT texts: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+Free & open source forever — if you'd like to help cover dev costs or buy me a coffee, [Ko-fi](https://ko-fi.com/devsott) is open (totally optional!).
